@@ -6,6 +6,7 @@ import HistoriasViewerModal from './HistoriasViewerModal'
 import SubirHistoriaModal from './SubirHistoriaModal'
 import { getProPlanTheme } from '../planTheme'
 import { getStoryExpirationMs, parseStoryTimeMs, deleteExpiredStoryFromDb } from '../hooks/useStories'
+import { isUserProfileComplete } from '../useUserData'
 import './Historias.css'
 
 const HAND_TEXTS_DELIVERY = [
@@ -73,17 +74,10 @@ export default function HistoriasCarrusel({ userData, isPro, onHirePro, navigate
   const [canScrollLeft, setCanScrollLeft] = useState(false)
   const [canScrollRight, setCanScrollRight] = useState(true)
 
-  const isProUser = isPro || userData?.role === 'pro' || userData?.type === 'pro' || localStorage.getItem('forceListoPro') === 'true'
+  const isProUser = isPro || userData?.role === 'pro' || userData?.role === 'professional' || userData?.type === 'pro' || localStorage.getItem('forceListoPro') === 'true'
 
-  // Verificación estricta de Perfil Completo (Nombre y Teléfono requeridos para Clientes y Profesionales)
-  const isProfileComplete = Boolean(
-    userData?.profileComplete ||
-    (
-      (userData?.name || userData?.displayName || userData?.fullName || userData?.proName) &&
-      (userData?.phone || userData?.telefono || userData?.phoneNumber) &&
-      (!isProUser || userData?.category || userData?.especialidad || userData?.verificacion?.estado === 'aprobada' || userData?.verificacion?.estado === 'verificado')
-    )
-  )
+  // Verificación estricta de Perfil Completo (usa la regla unificada de useUserData)
+  const isProfileComplete = isUserProfileComplete(userData)
 
   // Mapa en tiempo real de planes y fotos de usuarios en Firestore para garantizar que cada historia muestre su plan y foto real (o perfil sin foto)
   const [usersPlanMap, setUsersPlanMap] = useState({})
@@ -143,8 +137,8 @@ export default function HistoriasCarrusel({ userData, isPro, onHirePro, navigate
   const isGoldOrAbove = userPlanRaw.includes('gold') || userPlanRaw.includes('platinum') || userPlanRaw.includes('vip') || userPlanRaw.includes('élite')
   const isGracePeriodEligible = isProUser && isGoldOrAbove && isWithin30Days
 
-  // Historias desbloqueadas temporalmente para todos los usuarios
-  const canPublishStory = true
+  // Solo pueden publicar quienes completaron su perfil (o administradores)
+  const canPublishStory = isProfileComplete || isAdminUser
 
   // Real-time verification if the professional has at least one 4-5 star completed contract
   useEffect(() => {
@@ -300,6 +294,10 @@ export default function HistoriasCarrusel({ userData, isPro, onHirePro, navigate
   }
 
   const handleAddStoryClick = () => {
+    if (!isProfileComplete && !isAdminUser) {
+      setShowIncompleteProfileNotice(true)
+      return
+    }
     if (userPendingStory) {
       const confirmAnother = window.confirm(
         '⏳ Tu historia está actualmente EN REVISIÓN por el Administrador.\n\nTan pronto el Administrador la autorice en el Panel de Control, estará activa y visible por 24 horas para todos los usuarios.\n\n¿Deseas subir otra historia adicional mientras tanto?'
@@ -676,13 +674,13 @@ export default function HistoriasCarrusel({ userData, isPro, onHirePro, navigate
             </h3>
 
             <p style={{ fontSize: '13.5px', color: '#CBD5E1', lineHeight: 1.6, marginBottom: '22px' }}>
-              Para garantizar la seguridad, autenticidad y confianza en la comunidad de <strong>Listo Patrón</strong>, <strong style={{ color: '#F87171' }}>solo los usuarios con su Perfil Completo (Nombre y Teléfono)</strong> pueden publicar Historias de Trabajo de 24h.
+              Para garantizar la seguridad, autenticidad y confianza en la comunidad de <strong>Listo Patrón</strong>, <strong style={{ color: '#F87171' }}>{isProUser ? 'los profesionales deben completar y aprobar su Verificación Profesional' : 'debes tener tu Perfil Completo (Foto, Nombre y Teléfono)'}</strong> para poder publicar Historias de Trabajo de 24h.
             </p>
 
             <button
               onClick={() => {
                 setShowIncompleteProfileNotice(false)
-                if (navigate) navigate('profile')
+                if (navigate) navigate('profile', { screen: isProUser ? 'verification' : 'completar-perfil' })
               }}
               style={{
                 width: '100%',

@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { db, auth } from '../firebase'
 import { collection, addDoc } from 'firebase/firestore'
+import { isUserProfileComplete } from '../useUserData'
 import './Historias.css'
 import PhotoNoticeModal from './PhotoNoticeModal'
 
@@ -539,6 +540,16 @@ export default function SubirHistoriaModal({ isOpen, onClose, userData, onStoryU
 
   const handleSubmit = async (e) => {
     e.preventDefault()
+    const isAdminUser = Boolean(
+      userData?.email === 'listopatron.app@gmail.com' ||
+      userData?.email === 'artemediosrd@gmail.com' ||
+      userData?.role === 'admin' ||
+      userData?.isAdmin === true
+    )
+    if (!isUserProfileComplete(userData) && !isAdminUser) {
+      setErrorMsg('Debes completar tu perfil antes de publicar una historia.')
+      return
+    }
     if (!mediaPreview) {
       setErrorMsg('Debes seleccionar una foto o video del trabajo realizado.')
       return
@@ -627,6 +638,38 @@ export default function SubirHistoriaModal({ isOpen, onClose, userData, onStoryU
       }
       setIsUploading(false)
     }
+  }
+
+  const isAdminUser = Boolean(
+    userData?.email === 'listopatron.app@gmail.com' ||
+    userData?.email === 'artemediosrd@gmail.com' ||
+    userData?.role === 'admin' ||
+    userData?.isAdmin === true
+  )
+  const canPublish = isUserProfileComplete(userData) || isAdminUser
+
+  if (!canPublish) {
+    return createPortal(
+      <div className="subir-historia-modal-overlay" onClick={onClose}>
+        <div className="subir-historia-modal-card" onClick={(e) => e.stopPropagation()} style={{ textAlign: 'center', padding: '28px 22px' }}>
+          <div style={{ fontSize: '46px', marginBottom: '10px' }}>🔒</div>
+          <h3 style={{ margin: '0 0 8px', fontSize: '18px', fontWeight: 900, color: '#0F172A' }}>
+            Perfil Incompleto
+          </h3>
+          <p style={{ margin: '0 0 18px', fontSize: '13.5px', color: '#475569', lineHeight: 1.5 }}>
+            Debes completar tu perfil antes de poder publicar una historia en Listo Patrón.
+          </p>
+          <button
+            type="button"
+            onClick={onClose}
+            style={{ width: '100%', padding: '12px', borderRadius: '14px', border: 'none', background: '#F26000', color: '#fff', fontWeight: 800, cursor: 'pointer' }}
+          >
+            Entendido
+          </button>
+        </div>
+      </div>,
+      document.body
+    )
   }
 
   return createPortal(

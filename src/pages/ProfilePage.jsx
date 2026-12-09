@@ -1428,10 +1428,39 @@ export default function ProfilePage({ lang, setLang, navigate, onLogout, initial
           <span className="pmi-arrow">›</span>
         </button>
 
-        <button className="profile-menu-item" onClick={() => setShowSubirHistoria(true)} style={{ background: 'linear-gradient(135deg, #FFF3EC, #FFE6D5)', border: '1px solid rgba(242,96,0,0.2)' }}>
-          <span className="pmi-icon" style={{ background: '#F26000', color: '#FFF', borderRadius: '8px', fontSize: '16px' }}>📸</span>
-          <span className="pmi-label" style={{ fontWeight: '800', color: '#F26000' }}>{lang==='es' ? 'Publicar Historia (24h)' : 'Post Story (24h)'}</span>
-          <span className="pmi-arrow" style={{ color: '#F26000', fontWeight: '900', fontSize: '18px' }}>+</span>
+        <button
+          className="profile-menu-item"
+          onClick={() => {
+            const isAdminProfile = Boolean(
+              userData?.email === 'listopatron.app@gmail.com' ||
+              userData?.email === 'artemediosrd@gmail.com' ||
+              userData?.role === 'admin' ||
+              userData?.isAdmin === true
+            )
+            if (!profileComplete && !isAdminProfile) {
+              alert(lang === 'es'
+                ? '🔒 Debes completar tu perfil antes de poder publicar una historia.'
+                : '🔒 You must complete your profile before publishing a story.')
+              handleMenu(userRole === 'pro' ? 'verification' : 'completar-perfil')
+              return
+            }
+            setShowSubirHistoria(true)
+          }}
+          style={{
+            background: profileComplete ? 'linear-gradient(135deg, #FFF3EC, #FFE6D5)' : '#F8FAFC',
+            border: profileComplete ? '1px solid rgba(242,96,0,0.2)' : '1px solid #E2E8F0',
+            opacity: profileComplete ? 1 : 0.85
+          }}
+        >
+          <span className="pmi-icon" style={{ background: profileComplete ? '#F26000' : '#94A3B8', color: '#FFF', borderRadius: '8px', fontSize: '16px' }}>
+            {profileComplete ? '📸' : '🔒'}
+          </span>
+          <span className="pmi-label" style={{ fontWeight: '800', color: profileComplete ? '#F26000' : '#475569' }}>
+            {lang==='es' ? 'Publicar Historia (24h)' : 'Post Story (24h)'}
+          </span>
+          <span className="pmi-arrow" style={{ color: profileComplete ? '#F26000' : '#64748B', fontWeight: '900', fontSize: profileComplete ? '18px' : '12px' }}>
+            {profileComplete ? '+' : (lang==='es' ? 'Perfil incompleto' : 'Incomplete')}
+          </span>
         </button>
 
         {(profileComplete || isProVerifComplete) && (

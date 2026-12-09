@@ -25,6 +25,37 @@ export function hasUserProfilePhoto(user) {
   )
 }
 
+/**
+ * Single source of truth for whether a user's profile is complete.
+ */
+export function isUserProfileComplete(user) {
+  if (!user) return false
+  const hasPhoto = hasUserProfilePhoto(user)
+  const isPro = Boolean(
+    user.type === 'pro' ||
+    user.role === 'professional' ||
+    user.role === 'pro' ||
+    user.verificacion ||
+    user.category ||
+    user.especialidad
+  )
+
+  if (isPro) {
+    const vf = user.verificacion || {}
+    const vfDocs = vf.docs || {}
+    const hasCedulaFront = Boolean(vfDocs.cedulaFrontal || user.cedulaFrontal)
+    const hasCedulaBack  = Boolean(vfDocs.cedulaTrasera || user.cedulaTrasera)
+    const hasSelfie      = Boolean(vfDocs.selfie || user.selfie)
+    const hasConducta    = Boolean(vfDocs.buenaConducta || user.buenaConducta)
+    const hasProfession  = Boolean(user.category || vf.especialidad || user.especialidad)
+    const hasAllRequirements = hasCedulaFront && hasCedulaBack && hasSelfie && hasConducta && hasProfession && hasPhoto
+    const isApproved = vf.estado === 'aprobada' || vf.estado === 'verificado' || user.approved === true
+    return Boolean(hasAllRequirements && isApproved)
+  }
+
+  return Boolean(hasPhoto && (user.profileComplete || (user.name && user.phone)))
+}
+
 export function UserProvider({ children }) {
   const [userData,  setUserData]  = useState(null)
   const [loading,   setLoading]   = useState(true)
@@ -113,35 +144,8 @@ export function UserProvider({ children }) {
 
   const userRole = (userData?.type === 'pro' || userData?.role === 'professional' || userData?.role === 'pro' || userData?.verificacion?.estado === 'aprobada' || userData?.verificacion?.estado === 'verificado') ? 'pro' : 'user'
 
-  const isPro = Boolean(
-    userData?.type === 'pro' || 
-    userData?.role === 'professional' || 
-    userData?.role === 'pro' ||
-    userData?.verificacion || 
-    userData?.category || 
-    userData?.especialidad
-  );
-
-  let profileComplete = false;
-
   const hasPhoto = hasUserProfilePhoto(userData)
-
-  if (isPro) {
-    const vf = userData?.verificacion || {};
-    const vfDocs = vf.docs || {};
-    const hasCedulaFront = Boolean(vfDocs.cedulaFrontal || userData?.cedulaFrontal);
-    const hasCedulaBack  = Boolean(vfDocs.cedulaTrasera || userData?.cedulaTrasera);
-    const hasSelfie      = Boolean(vfDocs.selfie || userData?.selfie);
-    const hasConducta    = Boolean(vfDocs.buenaConducta || userData?.buenaConducta);
-    const hasProfession  = Boolean(userData?.category || vf.especialidad || userData?.especialidad);
-
-    const hasAllRequirements = hasCedulaFront && hasCedulaBack && hasSelfie && hasConducta && hasProfession && hasPhoto;
-    const isApproved = vf.estado === 'aprobada' || vf.estado === 'verificado' || userData?.approved === true;
-
-    profileComplete = Boolean(hasAllRequirements && isApproved);
-  } else {
-    profileComplete = Boolean(hasPhoto && (userData?.profileComplete || (userData?.name && userData?.phone)));
-  }
+  const profileComplete = isUserProfileComplete(userData)
 
   const value = {
     userData,
