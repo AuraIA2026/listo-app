@@ -1368,6 +1368,71 @@ export default function HomePage({ lang, navigate, userRole }) {
         </div>
       )}
 
+      {/* ── AVISO ESTILO TARJETA PARA USUARIOS (CLIENTES) CON PERFIL INCOMPLETO ── */}
+      {!isPro && userData && !profileComplete && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0px', margin: '10px 16px 14px' }}>
+          <div
+            onClick={() => navigate('profile', { screen: 'completar-perfil' })}
+            style={{
+              padding: '16px 18px',
+              background: 'linear-gradient(135deg, #ffffff 0%, #fff7f0 100%)',
+              borderRadius: '20px',
+              boxShadow: '0 8px 24px rgba(242, 96, 0, 0.12)',
+              border: '1.5px solid rgba(242, 96, 0, 0.18)',
+              position: 'relative',
+              overflow: 'hidden',
+              cursor: 'pointer'
+            }}
+          >
+            <div style={{ position: 'absolute', top: 0, left: 0, right: 0, height: '4px', background: 'linear-gradient(90deg, #FF7A1A, #F26000, #E65100)' }} />
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <img
+                  src={userData?.photoURL || userData?.avatar || userData?.profilePic || userData?.profilePhoto || logoListo}
+                  alt="Perfil"
+                  style={{
+                    width: '42px',
+                    height: '42px',
+                    borderRadius: '50%',
+                    objectFit: 'cover',
+                    border: '2.5px solid #F26000',
+                    boxShadow: '0 3px 10px rgba(242, 96, 0, 0.25)',
+                    background: '#FFF'
+                  }}
+                />
+                <h2 style={{ fontSize: '18px', fontWeight: '900', margin: 0, color: '#1A1A2E' }}>
+                  {lang === 'es' ? `¡Hola, ${userData?.name?.split(' ')[0] || 'Cliente'}!` : `Hi, ${userData?.name?.split(' ')[0] || 'Client'}!`}
+                </h2>
+                <span style={{ fontSize: '10px', fontWeight: '800', background: 'rgba(242, 96, 0, 0.12)', color: '#F26000', padding: '3px 8px', borderRadius: '12px', border: '1px solid rgba(242, 96, 0, 0.25)' }}>
+                  👤 {lang === 'es' ? 'MI PERFIL' : 'MY PROFILE'}
+                </span>
+              </div>
+              <span style={{ fontSize: '12px', fontWeight: '800', color: '#F26000' }}>
+                {lang === 'es' ? 'Completar ›' : 'Complete ›'}
+              </span>
+            </div>
+
+            <div
+              className="warning-pulse-banner"
+              style={{
+                background: '#FEF2F2',
+                padding: '10px 14px',
+                borderRadius: '12px',
+                border: '1.5px solid #FECACA',
+                boxShadow: '0 2px 8px rgba(220, 38, 38, 0.10)'
+              }}
+            >
+              <p style={{ color: '#B91C1C', fontSize: '12.5px', margin: 0, fontWeight: '700' }}>
+                {lang === 'es'
+                  ? '🔴 Perfil incompleto. Complétalo aquí para activar todas las funciones y publicar historias.'
+                  : '🔴 Incomplete profile. Complete it here to unlock all features and post stories.'}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* ── BOTÓN / PANEL SOCIO "¡HOLA, SOCIO!" (UBICADO DEBAJO DEL PANEL DE HISTORIAS DE ARRIBA) ── */}
       {isPro && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '0px', margin: '10px 16px 14px' }}>
@@ -1491,18 +1556,22 @@ export default function HomePage({ lang, navigate, userRole }) {
              
              {!profileComplete ? (
                <div 
-                 onClick={() => {
-                   navigate('profile', { screen: 'verification' });
-                   openWebPlanPage();
-                 }} 
+                 onClick={() => navigate('profile', { screen: 'verification' })} 
                  className="warning-pulse-banner"
-                 style={{ padding: '12px 14px', background: '#FEF2F2', borderRadius: '14px', border: '1.5px solid #FECACA', marginTop: '8px', cursor: 'pointer' }}
+                 style={{
+                   background: '#FEF2F2',
+                   padding: '10px 14px',
+                   borderRadius: '12px',
+                   border: '1.5px solid #FECACA',
+                   marginTop: '6px',
+                   cursor: 'pointer',
+                   boxShadow: '0 2px 8px rgba(220, 38, 38, 0.10)'
+                 }}
                >
-                 <p style={{ margin: '0 0 4px', fontSize: '12.5px', color: '#991B1B', fontWeight: 'bold' }}>
-                   ⚠️ Tu perfil está incompleto (presiona aquí para verificar).
-                 </p>
-                 <p style={{ margin: 0, fontSize: '11.5px', color: '#B91C1C', lineHeight: 1.4 }}>
-                   No puedes recibir pedidos. Cuando termines de completar tu perfil y verificación, actívate.
+                 <p style={{ margin: 0, fontSize: '12.5px', color: '#B91C1C', fontWeight: '700' }}>
+                   {lang === 'es'
+                     ? '🔴 Perfil incompleto. Toca aquí para completar tu verificación y recibir pedidos.'
+                     : '🔴 Incomplete profile. Tap here to complete your verification and receive orders.'}
                  </p>
                </div>
              ) : (
