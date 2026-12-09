@@ -12,10 +12,22 @@ const db = admin.firestore();
 ═══════════════════════════════════════════════════════════ */
 exports.webhookCardnet = functions.https.onRequest(async (req, res) => {
   try {
+    const expectedSecret = process.env.CARDNET_WEBHOOK_SECRET;
+    if (expectedSecret) {
+      const receivedSecret = req.headers["x-webhook-secret"] || req.query.secret;
+      if (receivedSecret !== expectedSecret) {
+        return res.status(401).json({ error: "No autorizado" });
+      }
+    }
+
     const { pedidoId, monto, estado, transaccionId } = req.body;
 
     if (estado !== "APROBADO") {
       return res.status(200).json({ ok: true, msg: "Pago no aprobado, ignorado" });
+    }
+
+    if (!pedidoId || typeof monto !== "number" || monto <= 0) {
+      return res.status(400).json({ error: "Payload de pago inválido" });
     }
 
     const pedidoRef = db.collection("pedidos").doc(pedidoId);
@@ -26,6 +38,9 @@ exports.webhookCardnet = functions.https.onRequest(async (req, res) => {
     }
 
     const pedido = pedidoSnap.data();
+    if (pedido.status === "pagado") {
+      return res.status(200).json({ ok: true, msg: "Pedido ya procesado previamente" });
+    }
 
     const tuComision = Math.round(monto * 0.10);
     const pagoProf   = Math.round(monto * 0.90);
@@ -229,6 +244,10 @@ exports.azulWebHook = functions.https.onRequest(async (req, res) => {
       }
       const orderDoc = snap.docs[0];
       const order = orderDoc.data();
+      if (order.paymentStatus === "pagado") {
+        console.log(`ℹ️ Pedido Listo ${orderNumber} ya estaba pagado, omitiendo duplicado.`);
+        return res.redirect(`https://listopatron.vercel.app/?pedidoPago=aprobado&orden=${orderNumber}`);
+      }
       const comision = Math.round(monto * 0.10);
 
       const batch = db.batch();
@@ -285,6 +304,10 @@ exports.azulWebHook = functions.https.onRequest(async (req, res) => {
       if (!ordersSnap.empty) {
         const orderDoc = ordersSnap.docs[0];
         const order    = orderDoc.data();
+        if (order.paymentStatus === "pagado" || order.status === "pagado") {
+          console.log(`ℹ️ Servicio ${orderNumber} ya estaba pagado, omitiendo doble acreditación.`);
+          return res.redirect(`https://listopatron.vercel.app/orders?payment=success`);
+        }
 
         const batch = db.batch();
 
@@ -991,3 +1014,53 @@ exports.enviarCorreoPagoRecibido = functions.firestore
       return null;
     }
   });
+
+/* ═══════════════════════════════════════════════════════════
+   FUNCIÓN 10: faceLogin
+   Verifica el descriptor facial en servidor y devuelve un
+   Custom Token de Firebase Auth sin almacenar contraseñas
+   en texto plano en el navegador.
+═══════════════════════════════════════════════════════════ */
+exports.faceLogin = functions.https.onCall(async (data) => {
+  const email = typeof data?.email === "string" ? data.email.trim().toLowerCase() : "";
+  const liveDescriptor = Array.isArray(data?.descriptor) ? data.descriptor : null;
+
+  if (!email || !liveDescriptor || liveDescriptor.length !== 128) {
+    throw new functions.https.HttpsError("invalid-argument", "Datos biométricos inválidos.");
+  }
+
+  const emailKey = email.replace(/[^a-zA-Z0-9]/g, "_");
+  let userDoc = await db.collection("users").doc(emailKey).get();
+  let targetUid = emailKey;
+
+  if (userDoc.exists && !userDoc.data().faceDescriptor && userDoc.data().uid) {
+    targetUid = userDoc.data().uid;
+    userDoc = await db.collection("users").doc(targetUid).get();
+  }
+
+  if (!userDoc.exists || !Array.isArray(userDoc.data().faceDescriptor)) {
+    throw new functions.https.HttpsError("not-found", "No tienes un rostro registrado.");
+  }
+
+  const savedDescriptor = userDoc.data().faceDescriptor;
+  if (savedDescriptor.length !== 128) {
+    throw new functions.https.HttpsError("failed-precondition", "Descriptor facial inválido.");
+  }
+
+  let sumSq = 0;
+  for (let i = 0; i < 128; i++) {
+    const diff = Number(savedDescriptor[i]) - Number(liveDescriptor[i]);
+    if (Number.isNaN(diff)) {
+      throw new functions.https.HttpsError("invalid-argument", "Valores biométricos inválidos.");
+    }
+    sumSq += diff * diff;
+  }
+  const distance = Math.sqrt(sumSq);
+
+  if (distance >= 0.6) {
+    throw new functions.https.HttpsError("permission-denied", "Rostro no reconocido.");
+  }
+
+  const customToken = await admin.auth().createCustomToken(targetUid);
+  return { token: customToken, uid: targetUid };
+});

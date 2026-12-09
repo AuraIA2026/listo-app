@@ -9,6 +9,22 @@ import { auth, db } from './firebase'
 
 const UserContext = createContext(null)
 
+/**
+ * Checks whether a user record has any saved profile photo field.
+ */
+export function hasUserProfilePhoto(user) {
+  if (!user) return false
+  return Boolean(
+    user.photoURL ||
+    user.avatar ||
+    user.profilePic ||
+    user.profilePhoto ||
+    user.avatarUrl ||
+    user.fotoPerfil ||
+    user?.verificacion?.docs?.selfie
+  )
+}
+
 export function UserProvider({ children }) {
   const [userData,  setUserData]  = useState(null)
   const [loading,   setLoading]   = useState(true)
@@ -108,6 +124,8 @@ export function UserProvider({ children }) {
 
   let profileComplete = false;
 
+  const hasPhoto = hasUserProfilePhoto(userData)
+
   if (isPro) {
     const vf = userData?.verificacion || {};
     const vfDocs = vf.docs || {};
@@ -116,14 +134,12 @@ export function UserProvider({ children }) {
     const hasSelfie      = Boolean(vfDocs.selfie || userData?.selfie);
     const hasConducta    = Boolean(vfDocs.buenaConducta || userData?.buenaConducta);
     const hasProfession  = Boolean(userData?.category || vf.especialidad || userData?.especialidad);
-    const hasPhoto       = Boolean(userData?.photoURL || userData?.avatar || userData?.fotoPerfil || vfDocs.selfie);
 
     const hasAllRequirements = hasCedulaFront && hasCedulaBack && hasSelfie && hasConducta && hasProfession && hasPhoto;
     const isApproved = vf.estado === 'aprobada' || vf.estado === 'verificado' || userData?.approved === true;
 
     profileComplete = Boolean(hasAllRequirements && isApproved);
   } else {
-    const hasPhoto = Boolean(userData?.photoURL || userData?.avatar || userData?.fotoPerfil);
     profileComplete = Boolean(hasPhoto && (userData?.profileComplete || (userData?.name && userData?.phone)));
   }
 
@@ -132,6 +148,7 @@ export function UserProvider({ children }) {
     loading,
     authUser,
     userRole,
+    hasPhoto,
     profileComplete,
     getInitials,
     getMemberSince,

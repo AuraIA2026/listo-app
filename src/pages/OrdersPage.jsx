@@ -3,7 +3,7 @@ import { collection, query, where, onSnapshot, doc, updateDoc, getDoc, deleteDoc
          addDoc, serverTimestamp, orderBy, setDoc } from 'firebase/firestore'
 import { auth, db } from '../firebase'
 import './OrdersPage.css'
-import { ReportModal } from './ChatPage'
+import ReportModal from '../components/ReportModal'
 import CallModal from '../components/CallModal'
 import FloatingChat from '../components/FloatingChat'
 import ReciboDigitalModal from '../components/ReciboDigitalModal'

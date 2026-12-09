@@ -19,7 +19,7 @@ import DeliveryDashboard from '../components/DeliveryDashboard'
 import PedidosListoHub from '../components/PedidosListoHub'
 import BtnHamburguesa from '../components/BtnHamburguesa'
 import BtnHamburguesaUsuario from '../components/BtnHamburguesaUsuario'
-import { useUserData } from '../useUserData'
+import { useUserData, hasUserProfilePhoto } from '../useUserData'
 import { CATEGORIES, ALL_SUBCATEGORIES, PROVINCES_LIST } from '../categories'
 import { detectGpsLocation } from '../utils/gpsLocation'
 import ProPlanAlertWidget from '../components/ProPlanAlertWidget'
@@ -1308,7 +1308,7 @@ export default function HomePage({ lang, navigate, userRole }) {
       </div>
 
       {/* ── BANNER PARA SUBIR FOTO DE PERFIL SI EL USUARIO NO TIENE ── */}
-      {userData && (!userData.photoURL && !userData.profilePhoto && !userData.avatarUrl) && showPhotoBanner && (
+      {userData && !hasUserProfilePhoto(userData) && showPhotoBanner && (
         <div style={{
           margin: '10px 16px 14px',
           padding: '12px 16px',

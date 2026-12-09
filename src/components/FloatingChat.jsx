@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { collection, query, where, onSnapshot, doc, updateDoc, deleteDoc, addDoc, serverTimestamp, orderBy, getDoc, setDoc } from 'firebase/firestore'
 import { auth, db } from '../firebase'
-import { ReportModal } from '../pages/ChatPage'
+import ReportModal from './ReportModal'
 import CallModal from './CallModal'
 import { playNotificationChime } from '../utils/notifications'
 

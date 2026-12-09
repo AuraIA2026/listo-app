@@ -3,28 +3,10 @@ import { createUserWithEmailAndPassword, signInWithEmailAndPassword, updateProfi
 import { doc, setDoc, serverTimestamp, addDoc, collection } from 'firebase/firestore'
 import { auth, db } from '../firebase'
 import { useFaceAuth } from '../useFaceAuth'
+import { compressAvatarDataUrl, uploadProfilePhoto } from '../utils/uploadProfilePhoto'
 import './AuthPage.css'
 import './FaceModal.css'
 import { ALL_SUBCATEGORIES } from '../categories'
-
-const compressImage = (file) => new Promise((resolve, reject) => {
-  const reader = new FileReader()
-  reader.onload = (e) => {
-    const img = new Image()
-    img.onload = () => {
-      const MAX = 400
-      let { width, height } = img
-      if (width > height) { if (width > MAX) { height = Math.round(height * MAX / width); width = MAX } }
-      else { if (height > MAX) { width = Math.round(width * MAX / height); height = MAX } }
-      const canvas = document.createElement('canvas')
-      canvas.width = width; canvas.height = height
-      canvas.getContext('2d').drawImage(img, 0, 0, width, height)
-      resolve(canvas.toDataURL('image/jpeg', 0.75))
-    }
-    img.onerror = reject; img.src = e.target.result
-  }
-  reader.onerror = reject; reader.readAsDataURL(file)
-})
 
 const txt = {
   es: {
@@ -111,7 +93,7 @@ export default function RegisterPage({ lang, navigate }) {
     const file = e.target.files?.[0]
     if (!file) return
     try {
-      const base64 = await compressImage(file)
+      const base64 = await compressAvatarDataUrl(file)
       set('photo', base64)
       setErrors(prev => ({ ...prev, photo: null }))
     } catch (err) {
@@ -175,20 +157,21 @@ export default function RegisterPage({ lang, navigate }) {
       if (!resultUser) throw new Error("No user object")
 
       const userId = resultUser.uid
+      const savedPhotoUrl = await uploadProfilePhoto(userId, form.photo)
 
       try {
         await updateProfile(resultUser, {
           displayName: cleanName,
-          ...(form.photo ? { photoURL: form.photo } : {})
+          ...(savedPhotoUrl && !savedPhotoUrl.startsWith('data:') ? { photoURL: savedPhotoUrl } : {})
         })
       } catch (e) {
         console.warn("Could not update profile displayName/photoURL:", e)
       }
 
-      // Guardar credenciales locales para reconocimiento facial futuro
+      // Guardar solo correo en localStorage (nunca contraseñas en texto plano)
       try {
         localStorage.setItem('listo_saved_email', cleanEmail)
-        localStorage.setItem('listo_saved_password', form.password)
+        localStorage.removeItem('listo_saved_password')
       } catch (e) {
         console.warn("Could not write to localStorage:", e)
       }
@@ -202,10 +185,10 @@ export default function RegisterPage({ lang, navigate }) {
         phone: cleanPhone,
         type: userType, // 'client' o 'pro'
         role: userType === 'pro' ? 'professional' : 'client',
-        photoURL: form.photo || null,
-        avatar: form.photo || null,
-        profilePic: form.photo || null,
-        profileComplete: userType === 'pro' ? false : Boolean(cleanName && cleanPhone && form.photo),
+        photoURL: savedPhotoUrl || null,
+        avatar: savedPhotoUrl || null,
+        profilePic: savedPhotoUrl || null,
+        profileComplete: userType === 'pro' ? false : Boolean(cleanName && cleanPhone && savedPhotoUrl),
         createdAt: serverTimestamp(),
       }
 
@@ -217,12 +200,8 @@ export default function RegisterPage({ lang, navigate }) {
         userPayload.planExpirationDate = expireDate.toISOString()
       }
 
-      // Guardar en Firestore
-      try {
-        await setDoc(doc(db, 'users', userId), userPayload, { merge: true })
-      } catch (e) {
-        console.error("Error setting user doc in Firestore:", e)
-      }
+      // Guardar en Firestore (obligatorio para persistir perfil y foto)
+      await setDoc(doc(db, 'users', userId), userPayload, { merge: true })
 
       // También guardar con email como key para mapeo rápido
       try {
@@ -365,6 +344,34 @@ export default function RegisterPage({ lang, navigate }) {
           <div className="auth-header">
             <h2 className="auth-title">{T.title}</h2>
             <p className="auth-sub">{T.sub}</p>
+          </div>
+
+          <div style={{ display: 'flex', gap: '8px', marginBottom: '16px', background: '#F1F5F9', padding: '4px', borderRadius: '14px' }}>
+            {[
+              { id: 'client', label: `👤 ${T.asClient}` },
+              { id: 'pro', label: `🛠️ ${T.asPro}` },
+            ].map(tab => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setUserType(tab.id)}
+                style={{
+                  flex: 1,
+                  padding: '9px 12px',
+                  borderRadius: '10px',
+                  border: 'none',
+                  fontSize: '13px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  background: userType === tab.id ? '#F26000' : 'transparent',
+                  color: userType === tab.id ? '#FFFFFF' : '#475569',
+                  boxShadow: userType === tab.id ? '0 2px 8px rgba(242,96,0,0.25)' : 'none',
+                  transition: 'all 0.15s ease'
+                }}
+              >
+                {tab.label}
+              </button>
+            ))}
           </div>
 
           <div className="auth-form">

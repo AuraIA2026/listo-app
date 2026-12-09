@@ -779,6 +779,7 @@ export default function AdminPage({ navigate, userData, userRole, lang = 'es' })
   const [vipLocales, setVipLocales] = useState([]); // Locales VIP
   const [partnerRequests, setPartnerRequests] = useState([]); // Solicitudes de Comercios Partner
   const [softwareComercios, setSoftwareComercios] = useState([]); // Comercios creados en Listo Software
+  const [commerceOrders, setCommerceOrders] = useState([]); // Pedidos reales de Pedidos Listo (colección 'orders')
   const [stories, setStories] = useState([]); // Historias 24h
   const [storyFilter, setStoryFilter] = useState('all'); // 'all', 'pending', 'approved'
 
@@ -824,23 +825,40 @@ export default function AdminPage({ navigate, userData, userRole, lang = 'es' })
   const [partnerSearch, setPartnerSearch] = useState('');
   const [partnerFilterStatus, setPartnerFilterStatus] = useState('all'); // 'all' | 'pending' | 'approved' | 'rejected'
   const [selectedPartnerDetail, setSelectedPartnerDetail] = useState(null);
-  const [billingMonth, setBillingMonth] = useState('2026-10');
-  const [partnerCommissions, setPartnerCommissions] = useState({
-    'demo-1': 10,
-    'demo-2': 5,
-    'demo-3': 0
+  const [billingMonth, setBillingMonth] = useState(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
   });
+  const [partnerCommissions, setPartnerCommissions] = useState({});
 
-  const updateCommerceCommission = async (storeId, newPct) => {
+  const updateCommerceCommission = async (storeOrId, newPct) => {
     const validPct = Math.max(0, Math.min(100, Number(newPct) || 0));
-    setPartnerCommissions(prev => ({ ...prev, [storeId]: validPct }));
-    try {
-      const storeRef = doc(db, 'partner_requests', storeId);
-      await updateDoc(storeRef, { commissionPct: validPct });
-    } catch (e) {
-      // Si no existe documento en Firestore (demo) se gestiona de forma transparente en estado local
+    const storeObj = typeof storeOrId === 'object' && storeOrId ? storeOrId : { id: storeOrId };
+    const storeId = storeObj.id;
+    const localDocId = storeObj.localDocId || storeId;
+    const bName = (storeObj.businessName || storeObj.nombre || '').trim();
+
+    setPartnerCommissions(prev => ({
+      ...prev,
+      ...(storeId ? { [storeId]: validPct } : {}),
+      ...(localDocId ? { [localDocId]: validPct } : {}),
+    }));
+
+    const payload = { commissionPct: validPct, comision: `${validPct}%` };
+    const writes = [];
+    if (localDocId) writes.push(updateDoc(doc(db, 'locales', localDocId), payload).catch(() => {}));
+    if (storeId && storeId !== localDocId) writes.push(updateDoc(doc(db, 'locales', storeId), payload).catch(() => {}));
+    if (storeId) writes.push(updateDoc(doc(db, 'partner_requests', storeId), payload).catch(() => {}));
+    if (storeId) writes.push(updateDoc(doc(db, 'comercios', storeId), payload).catch(() => {}));
+    if (bName) {
+      writes.push(
+        getDocs(query(collection(db, 'locales'), where('nombre', '==', bName)))
+          .then(snap => Promise.all(snap.docs.map(d => updateDoc(d.ref, payload).catch(() => {}))))
+          .catch(() => {})
+      );
     }
-    showToast(`⚙️ Comisión para el comercio configurada a ${validPct}%`);
+    await Promise.all(writes);
+    showToast(`⚙️ Comisión sincronizada en Listo Patrón y Listo Software: ${validPct}%`);
   };
 
   // ── Chat Oficial y Mensajes Directos del Administrador ──
@@ -1039,13 +1057,68 @@ export default function AdminPage({ navigate, userData, userRole, lang = 'es' })
       console.warn("Firestore comercios listener warning:", err);
     });
 
+    // 8c. Escuchar Pedidos reales ('orders') sincronizados con Pedidos Listo Software
+    const unsubCommerceOrders = onSnapshot(collection(db, 'orders'), (snap) => {
+      const list = [];
+      snap.docs.forEach((docSnap) => {
+        const d = docSnap.data();
+        if (d.merchantArchived) return;
+        const isFoodOrDelivery =
+          d.type === 'delivery' ||
+          d.orderType === 'delivery' ||
+          d.orderType === 'pickup' ||
+          d.fulfillmentType === 'pickup' ||
+          d.source === 'pedidos_listo' ||
+          Boolean(d.storeName) ||
+          Boolean(d.storeId) ||
+          (Array.isArray(d.items) && d.items.length > 0);
+        const isPureTechnician = d.proSpecialty && !d.storeName && (!d.items || d.items.length === 0) && d.type !== 'delivery';
+        if (!isFoodOrDelivery || isPureTechnician) return;
+
+        const rawSt = String(d.status || '').toLowerCase();
+        const normStatus =
+          rawSt === 'completed' || rawSt === 'delivered' || rawSt === 'done'
+            ? 'completed'
+            : rawSt === 'rejected' || rawSt === 'cancelled' || rawSt === 'canceled'
+              ? 'rejected'
+              : rawSt;
+        const createdMs = d.createdAt?.toDate
+          ? d.createdAt.toDate().getTime()
+          : d.createdAt?.seconds
+            ? d.createdAt.seconds * 1000
+            : typeof d.createdAt === 'number'
+              ? d.createdAt
+              : (d.createdAt ? new Date(d.createdAt).getTime() : 0);
+        const isPickup = d.fulfillmentType === 'pickup' || String(d.address || d.clientAddress || '').includes('Retiro en');
+
+        list.push({
+          id: docSnap.id,
+          orderId: d.orderId || d.orderNumber || `PL-${docSnap.id.slice(0, 6)}`,
+          status: normStatus,
+          createdMs: Number.isFinite(createdMs) ? createdMs : 0,
+          total: Number(d.total || d.subtotal || 0),
+          subtotal: Number(d.subtotal || d.total || 0),
+          deliveryFee: Number(d.deliveryFee || 0),
+          isPickup,
+          paymentMethod: d.paymentMethod || 'efectivo',
+          customerName: d.clientName || d.customerName || 'Cliente Listo',
+          storeId: d.storeId || null,
+          storeName: d.storeName || '',
+        });
+      });
+      list.sort((a, b) => b.createdMs - a.createdMs);
+      setCommerceOrders(list);
+    }, (err) => {
+      console.warn("Firestore orders listener warning:", err);
+    });
+
     // 9. Escuchar Historias 24h
     const unsubStories = onSnapshot(query(collection(db, 'historias'), orderBy('createdAt', 'desc')), (snap) => {
       const arr = snap.docs.map(d => ({ id: d.id, ...d.data() }));
       setStories(arr);
     });
 
-    return () => { unsubPay(); unsubUsers(); unsubVerif(); unsubReps(); unsubEdits(); unsubAlerts(); unsubLocales(); unsubPartnerReqs(); unsubSoftwareComercios(); unsubStories(); };
+    return () => { unsubPay(); unsubUsers(); unsubVerif(); unsubReps(); unsubEdits(); unsubAlerts(); unsubLocales(); unsubPartnerReqs(); unsubSoftwareComercios(); unsubCommerceOrders(); unsubStories(); };
   }, []);
 
   const prevUnreadCount = useRef(0);
@@ -2097,15 +2170,18 @@ export default function AdminPage({ navigate, userData, userRole, lang = 'es' })
                   status: locStatus,
                   activo: loc.activo === true,
                   verificado: loc.verificado === true,
+                  commissionPct: loc.commissionPct !== undefined ? Number(loc.commissionPct) : (typeof loc.comision === 'string' && !Number.isNaN(parseFloat(loc.comision)) ? parseFloat(loc.comision) : undefined),
                   createdAt: loc.creadoEn || loc.createdAt || new Date().toISOString(),
                   source: 'locales'
                 });
               } else {
                 const existing = map.get(k);
+                const locComm = loc.commissionPct !== undefined ? Number(loc.commissionPct) : (typeof loc.comision === 'string' && !Number.isNaN(parseFloat(loc.comision)) ? parseFloat(loc.comision) : undefined);
                 map.set(k, {
                   ...loc,
                   ...existing,
                   localDocId: loc.id,
+                  commissionPct: locComm !== undefined ? locComm : existing.commissionPct,
                   status: (existing.status === 'approved' || (isApproved && existing.status !== 'pending')) ? 'approved' : (existing.status === 'rejected' ? 'rejected' : 'pending')
                 });
               }
@@ -2162,8 +2238,81 @@ export default function AdminPage({ navigate, userData, userRole, lang = 'es' })
           // Función para obtener el % de comisión activo de un comercio
           const getCommPct = (store) => {
             if (partnerCommissions[store.id] !== undefined) return partnerCommissions[store.id];
-            if (store.commissionPct !== undefined) return store.commissionPct;
+            if (store.localDocId && partnerCommissions[store.localDocId] !== undefined) return partnerCommissions[store.localDocId];
+            if (store.commissionPct !== undefined && store.commissionPct !== null) return Number(store.commissionPct);
+            if (typeof store.comision === 'string' && !Number.isNaN(parseFloat(store.comision))) return parseFloat(store.comision);
             return 10;
+          };
+
+          // Opciones dinámicas de Período de Corte basadas en el mes actual + meses con pedidos reales
+          const MONTH_NAMES = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+          const toMonthKey = (ms) => {
+            if (!ms) return '';
+            const dt = new Date(ms);
+            return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+          };
+          const nowDate = new Date();
+          const currentMonthKey = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}`;
+          const monthKeysSet = new Set([currentMonthKey]);
+          for (let m = 1; m <= 3; m++) {
+            const prevD = new Date(nowDate.getFullYear(), nowDate.getMonth() - m, 1);
+            monthKeysSet.add(`${prevD.getFullYear()}-${String(prevD.getMonth() + 1).padStart(2, '0')}`);
+          }
+          commerceOrders.forEach(o => {
+            const mk = toMonthKey(o.createdMs);
+            if (mk) monthKeysSet.add(mk);
+          });
+          const billingMonthOptions = [...monthKeysSet].sort((a, b) => b.localeCompare(a)).map(mk => {
+            const [yr, mo] = mk.split('-').map(Number);
+            const label = `${MONTH_NAMES[(mo || 1) - 1] || mo} ${yr}`;
+            return {
+              value: mk,
+              label: mk === currentMonthKey ? `${label} (Corte Activo - Día 30)` : `${label} (Histórico)`,
+            };
+          });
+
+          // Agrupar pedidos reales completados (misma fuente que Finanzas de Listo Software) por comercio y período
+          const normStoreName = (s) => (s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+          const isCentralStore = (name) => {
+            const b = normStoreName(name);
+            return !b || b === 'listo patron' || b === 'listo' || b === 'pedidos listo' || b === 'comercio' || b.includes('listo patron') || b.includes('pedidos listo');
+          };
+          const completedPeriodOrders = commerceOrders.filter(o => {
+            if (o.status !== 'completed') return false;
+            if (billingMonth === 'all') return true;
+            return toMonthKey(o.createdMs) === billingMonth;
+          });
+
+          const ordersByStoreId = new Map();
+          baseComercios.forEach(st => ordersByStoreId.set(st.id, []));
+          const centralStore = baseComercios.find(st => isCentralStore(st.businessName));
+
+          completedPeriodOrders.forEach(ord => {
+            const oNorm = normStoreName(ord.storeName);
+            let matched = baseComercios.find(st =>
+              (ord.storeId && (String(ord.storeId) === String(st.id) || (st.localDocId && String(ord.storeId) === String(st.localDocId))))
+            );
+            if (!matched && oNorm) {
+              matched = baseComercios.find(st => {
+                const sNorm = normStoreName(st.businessName);
+                return sNorm && (oNorm === sNorm || oNorm.includes(sNorm) || sNorm.includes(oNorm));
+              });
+            }
+            if (!matched && centralStore) {
+              matched = centralStore;
+            }
+            if (matched) {
+              ordersByStoreId.get(matched.id).push(ord);
+            }
+          });
+
+          const getStoreMetrics = (req) => {
+            const list = ordersByStoreId.get(req.id) || [];
+            const monthlySales = list.reduce((acc, o) => acc + Number(o.total || 0), 0);
+            const monthlyOrders = list.length;
+            const monthlyPickups = list.filter(o => o.isPickup).length;
+            const monthlyDeliveries = monthlyOrders - monthlyPickups;
+            return { list, monthlySales, monthlyOrders, monthlyDeliveries, monthlyPickups };
           };
 
           // Función para conectar y abrir el portal Comercio Partner o ver tienda en la App
@@ -2281,19 +2430,19 @@ export default function AdminPage({ navigate, userData, userRole, lang = 'es' })
                     <tbody>
                       <tr>
                         <td>Ventas Brutas Totales</td>
-                        <td>${store.monthlyOrders || 24} pedidos procesados</td>
+                        <td>${store.monthlyOrders ?? 0} pedidos procesados</td>
                         <td>Tarifa Comercio</td>
                         <td>RD$${Math.round(grossSales).toLocaleString()}</td>
                       </tr>
                       <tr>
                         <td>Servicios de Delivery Oficial</td>
-                        <td>${store.monthlyDeliveries || 20} entregas motorizadas</td>
+                        <td>${store.monthlyDeliveries ?? 0} entregas motorizadas</td>
                         <td>Listo Patrón</td>
                         <td>Incluido</td>
                       </tr>
                       <tr>
                         <td>Retiros por Cliente (Pickup)</td>
-                        <td>${(store.monthlyOrders || 24) - (store.monthlyDeliveries || 20)} en mostrador</td>
+                        <td>${store.monthlyPickups ?? Math.max(0, (store.monthlyOrders ?? 0) - (store.monthlyDeliveries ?? 0))} en mostrador</td>
                         <td>Local Directo</td>
                         <td>Incluido</td>
                       </tr>
@@ -2334,23 +2483,19 @@ export default function AdminPage({ navigate, userData, userRole, lang = 'es' })
           const aprobadosCount = baseComercios.filter(r => r.status === 'approved').length;
           const pendientesCount = baseComercios.filter(r => !r.status || r.status === 'pending').length;
 
-          // Totales financieros estimados/acumulados
+          // Totales financieros reales calculados desde Firestore ('orders')
           let globalVentasMes = 0;
           let globalComisionMes = 0;
           let globalPedidosMes = 0;
           let globalDeliveriesMes = 0;
 
           baseComercios.forEach(req => {
-            const seed = (req.id || '123').charCodeAt(0) + (req.businessName || 'A').length;
-            const mockSales = req.monthlySales || 0;
-            const mockOrders = req.monthlyOrders || 0;
-            const mockDeliveries = req.monthlyDeliveries || 0;
-
+            const { monthlySales, monthlyOrders, monthlyDeliveries } = getStoreMetrics(req);
             const commPct = getCommPct(req);
-            globalVentasMes += mockSales;
-            globalComisionMes += mockSales * (commPct / 100);
-            globalPedidosMes += mockOrders;
-            globalDeliveriesMes += mockDeliveries;
+            globalVentasMes += monthlySales;
+            globalComisionMes += Math.round(monthlySales * (commPct / 100));
+            globalPedidosMes += monthlyOrders;
+            globalDeliveriesMes += monthlyDeliveries;
           });
 
           return (
@@ -2401,9 +2546,10 @@ export default function AdminPage({ navigate, userData, userRole, lang = 'es' })
                       onChange={e => setBillingMonth(e.target.value)}
                       style={{ padding: '8px 14px', borderRadius: '10px', border: '1.5px solid var(--brand)', background: 'var(--brand-dim)', color: 'var(--brand)', fontWeight: '800', fontSize: '13px', cursor: 'pointer', outline: 'none' }}
                     >
-                      <option value="2026-10">Octubre 2026 (Corte Activo - Día 30)</option>
-                      <option value="2026-09">Septiembre 2026 (Liquidado)</option>
-                      <option value="2026-08">Agosto 2026 (Liquidado)</option>
+                      <option value="all">Todos los períodos (Acumulado)</option>
+                      {billingMonthOptions.map(opt => (
+                        <option key={opt.value} value={opt.value}>{opt.label}</option>
+                      ))}
                     </select>
                   </div>
                 </div>
@@ -2496,17 +2642,13 @@ export default function AdminPage({ navigate, userData, userRole, lang = 'es' })
                 const cleanPhone = (req.phone || '').replace(/\D/g, '');
                 const formattedWaPhone = cleanPhone.length === 10 ? `1${cleanPhone}` : cleanPhone;
 
-                // Cálculo de contabilidad individual para la ficha
-                const seed = (req.id || '123').charCodeAt(0) + (req.businessName || 'A').length;
-                const monthlySales = req.monthlySales || 0;
-                const monthlyOrders = req.monthlyOrders || 0;
-                const monthlyDeliveries = req.monthlyDeliveries || 0;
-                const monthlyPickups = req.monthlyPickups || 0;
+                // Cálculo de contabilidad individual real desde 'orders'
+                const { list: storeOrdersList, monthlySales, monthlyOrders, monthlyDeliveries, monthlyPickups } = getStoreMetrics(req);
 
                 const commPct = getCommPct(req);
                 const commRate = commPct / 100;
-                const commission10 = monthlySales * commRate;
-                const netPayout = monthlySales - commission10;
+                const commission10 = Math.round(monthlySales * commRate);
+                const netPayout = Math.max(0, monthlySales - commission10);
                 const cutoffDay = req.cutoffDay || 30;
 
                 const waMessage = `Hola%20${encodeURIComponent(req.ownerName || 'amigo')},%20te%20escribimos%20de%20PedidosListo.%20Este%20es%20el%20resumen%20contable%20de%20tu%20comercio%20"${encodeURIComponent(req.businessName || '')}"%20para%20el%20corte%20del%20día%20${cutoffDay}:%0A- Ventas Brutas: RD$${Math.round(monthlySales).toLocaleString()}%0A- Pedidos Atendidos: ${monthlyOrders} (${monthlyDeliveries} por Delivery 🛵)%0A- Tasa Comisión (${commPct}%): ${commPct === 0 ? 'GRATIS' : `-RD$${Math.round(commission10).toLocaleString()}`}%0A- Pago Neto a Recibir: RD$${Math.round(netPayout).toLocaleString()}`;
@@ -2573,7 +2715,7 @@ export default function AdminPage({ navigate, userData, userRole, lang = 'es' })
                             ].map(opt => (
                               <button
                                 key={opt.pct}
-                                onClick={() => updateCommerceCommission(req.id, opt.pct)}
+                                onClick={() => updateCommerceCommission(req, opt.pct)}
                                 style={{
                                   padding: '5px 10px',
                                   borderRadius: '8px',
@@ -2596,7 +2738,7 @@ export default function AdminPage({ navigate, userData, userRole, lang = 'es' })
                                 min="0"
                                 max="100"
                                 value={commPct}
-                                onChange={(e) => updateCommerceCommission(req.id, e.target.value)}
+                                onChange={(e) => updateCommerceCommission(req, e.target.value)}
                                 style={{ width: '42px', padding: '2px 4px', borderRadius: '4px', border: '1px solid var(--border)', textAlign: 'center', fontWeight: '900', fontSize: '12px', background: 'transparent', color: 'var(--text)' }}
                               />
                               <span style={{ fontSize: '11px', fontWeight: '800', color: 'var(--text)' }}>%</span>
@@ -2667,7 +2809,7 @@ export default function AdminPage({ navigate, userData, userRole, lang = 'es' })
                         })()}
 
                         <button
-                          onClick={() => setSelectedPartnerDetail({ ...req, monthlySales, monthlyOrders, monthlyDeliveries, monthlyPickups, commission10, netPayout, cutoffDay, commissionPct: commPct })}
+                          onClick={() => setSelectedPartnerDetail({ ...req, ordersList: storeOrdersList, monthlySales, monthlyOrders, monthlyDeliveries, monthlyPickups, commission10, netPayout, cutoffDay, commissionPct: commPct })}
                           style={{ padding: '10px 14px', borderRadius: '12px', background: 'var(--brand-dim)', border: '1.5px solid var(--brand)', color: 'var(--brand)', fontWeight: '900', fontSize: '12.5px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                         >
                           📊 Historial & Pedidos
@@ -2795,28 +2937,39 @@ export default function AdminPage({ navigate, userData, userRole, lang = 'es' })
                             </tr>
                           </thead>
                           <tbody>
-                            {Array.from({ length: Math.min(selectedPartnerDetail.monthlyOrders, 8) }).map((_, idx) => {
-                              const ordAmount = Math.round(750 + (idx * 310) % 1800);
-                              const isDelivery = idx % 4 !== 0;
-                              const cPct = selectedPartnerDetail.commissionPct ?? 10;
-                              const cAmt = ordAmount * (cPct / 100);
-                              return (
-                                <tr key={idx} style={{ borderBottom: '1px solid #E2E8F0', background: idx % 2 === 0 ? '#FFFFFF' : '#F8FAFC' }}>
-                                  <td style={{ padding: '10px 12px', fontWeight: '800', color: '#0F172A' }}>#ORD-{8420 + idx}</td>
-                                  <td style={{ padding: '10px 12px', color: '#64748B' }}>{idx + 1} Oct, 2026</td>
-                                  <td style={{ padding: '10px 12px' }}>
-                                    <span style={{ background: isDelivery ? '#EFF6FF' : '#FEF3C7', color: isDelivery ? '#1D4ED8' : '#D97706', padding: '2px 8px', borderRadius: '6px', fontWeight: '800', fontSize: '11px' }}>
-                                      {isDelivery ? '🛵 Delivery' : '🏬 Recogida'}
-                                    </span>
-                                  </td>
-                                  <td style={{ padding: '10px 12px', fontWeight: '900', color: '#0F172A', fontFamily: 'var(--mono)' }}>{fmtRD(ordAmount)}</td>
-                                  <td style={{ padding: '10px 12px', fontWeight: '800', color: cPct === 0 ? '#059669' : '#EA580C', fontFamily: 'var(--mono)' }}>
-                                    {cPct === 0 ? 'RD$0' : fmtRD(Math.round(cAmt))}
-                                  </td>
-                                  <td style={{ padding: '10px 12px' }}><span style={{ color: '#059669', fontWeight: '800' }}>✅ Entregado</span></td>
-                                </tr>
-                              );
-                            })}
+                            {(selectedPartnerDetail.ordersList || []).length === 0 ? (
+                              <tr>
+                                <td colSpan="6" style={{ padding: '20px', textAlign: 'center', color: '#64748B', fontWeight: '700' }}>
+                                  No hay pedidos entregados en este período.
+                                </td>
+                              </tr>
+                            ) : (
+                              (selectedPartnerDetail.ordersList || []).map((ord, idx) => {
+                                const ordAmount = Number(ord.total || 0);
+                                const isDelivery = !ord.isPickup;
+                                const cPct = selectedPartnerDetail.commissionPct ?? 10;
+                                const cAmt = Math.round(ordAmount * (cPct / 100));
+                                const dateStr = ord.createdMs
+                                  ? new Date(ord.createdMs).toLocaleDateString('es-DO', { day: '2-digit', month: 'short', year: 'numeric' })
+                                  : '—';
+                                return (
+                                  <tr key={ord.id || idx} style={{ borderBottom: '1px solid #E2E8F0', background: idx % 2 === 0 ? '#FFFFFF' : '#F8FAFC' }}>
+                                    <td style={{ padding: '10px 12px', fontWeight: '800', color: '#0F172A' }}>#{ord.orderId}</td>
+                                    <td style={{ padding: '10px 12px', color: '#64748B' }}>{dateStr}</td>
+                                    <td style={{ padding: '10px 12px' }}>
+                                      <span style={{ background: isDelivery ? '#EFF6FF' : '#FEF3C7', color: isDelivery ? '#1D4ED8' : '#D97706', padding: '2px 8px', borderRadius: '6px', fontWeight: '800', fontSize: '11px' }}>
+                                        {isDelivery ? '🛵 Delivery' : '🏬 Recogida'}
+                                      </span>
+                                    </td>
+                                    <td style={{ padding: '10px 12px', fontWeight: '900', color: '#0F172A', fontFamily: 'var(--mono)' }}>{fmtRD(Math.round(ordAmount))}</td>
+                                    <td style={{ padding: '10px 12px', fontWeight: '800', color: cPct === 0 ? '#059669' : '#EA580C', fontFamily: 'var(--mono)' }}>
+                                      {cPct === 0 ? 'RD$0' : fmtRD(cAmt)}
+                                    </td>
+                                    <td style={{ padding: '10px 12px' }}><span style={{ color: '#059669', fontWeight: '800' }}>✅ Entregado</span></td>
+                                  </tr>
+                                );
+                              })
+                            )}
                           </tbody>
                         </table>
                       </div>

@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react'
-import { signInWithEmailAndPassword, sendPasswordResetEmail, signInWithCredential, OAuthProvider, FacebookAuthProvider, signInWithPopup } from 'firebase/auth'
+import { signInWithEmailAndPassword, signInWithCustomToken, sendPasswordResetEmail, signInWithCredential, OAuthProvider, FacebookAuthProvider, signInWithPopup } from 'firebase/auth'
 import { doc, getDoc, setDoc, collection, query, where, getDocs, addDoc, serverTimestamp } from 'firebase/firestore'
-import { auth, db } from '../firebase'
+import { httpsCallable } from 'firebase/functions'
+import { auth, db, functions } from '../firebase'
 import { useFaceAuth } from '../useFaceAuth'
 import { FacebookLogin } from '@capacitor-community/facebook-login'
 import { Capacitor } from '@capacitor/core'
@@ -80,7 +81,7 @@ export default function LoginPage({ lang, navigate }) {
   const [recoverySuccess, setRecoverySuccess] = useState(false)
   const [recoveryError, setRecoveryError] = useState('')
 
-  const { videoRef, status, message, verifyFace, stopCamera } = useFaceAuth()
+  const { videoRef, status, message, captureLoginDescriptor, setStatus, setMessage, stopCamera } = useFaceAuth()
 
   // Constant for Facebook App ID (user can replace this)
   const FACEBOOK_APP_ID = '1737961517531121' // REEMPLAZAR CON TU APP ID DE FACEBOOK
@@ -116,6 +117,10 @@ export default function LoginPage({ lang, navigate }) {
           email: user.email || '',
           phone: user.phoneNumber || '',
           type: userType, // "client" o "pro" según el toggle activo
+          photoURL: user.photoURL || null,
+          avatar: user.photoURL || null,
+          profilePic: user.photoURL || null,
+          profileComplete: false,
           createdAt: serverTimestamp(),
         }
         
@@ -316,9 +321,9 @@ export default function LoginPage({ lang, navigate }) {
       const result   = await signInWithEmailAndPassword(auth, loginEmail, password)
       const uid      = result.user.uid
 
-      // Guardar credenciales de forma local para iniciar sesión con rostro en el futuro
+      // Guardar solo el correo localmente; limpiar cualquier contraseña heredada
       localStorage.setItem('listo_saved_email', loginEmail)
-      localStorage.setItem('listo_saved_password', password)
+      localStorage.removeItem('listo_saved_password')
 
       // ── Leer datos completos del usuario en Firestore ──
       const userDocRef = doc(db, 'users', uid)
@@ -335,6 +340,9 @@ export default function LoginPage({ lang, navigate }) {
           phone: result.user.phoneNumber || '',
           type: userType,
           role: userType === 'pro' ? 'professional' : 'client',
+          photoURL: result.user.photoURL || null,
+          avatar: result.user.photoURL || null,
+          profilePic: result.user.photoURL || null,
           createdAt: serverTimestamp(),
         }
 
@@ -377,52 +385,55 @@ export default function LoginPage({ lang, navigate }) {
   }
 
   const handleFaceLogin = async () => {
-    if (!email.includes('@')) {
+    const cleanEmail = email.trim().toLowerCase()
+    if (!cleanEmail.includes('@')) {
       setErrors({ email: T.faceEmailRequired })
       return
     }
-    
-    const savedEmail = localStorage.getItem('listo_saved_email')
-    const savedPassword = localStorage.getItem('listo_saved_password')
-    
-    if (!savedEmail || !savedPassword || savedEmail.trim().toLowerCase() !== email.trim().toLowerCase()) {
-      setErrors({ general: lang === 'es' ? 'Primero debes iniciar sesión con contraseña una vez en este dispositivo para activar el reconocimiento facial.' : 'You must first log in with password once on this device to enable face recognition.' })
+
+    setShowFaceModal(true)
+    const liveDescriptor = await captureLoginDescriptor()
+    if (!liveDescriptor) {
+      setTimeout(() => setShowFaceModal(false), 2500)
       return
     }
-    
-    setShowFaceModal(true)
-    const userId  = email.replace(/[^a-zA-Z0-9]/g, '_')
-    const success = await verifyFace(userId)
-    
-    if (success) {
-      try {
-        const result = await signInWithEmailAndPassword(auth, savedEmail, savedPassword)
-        const uid = result.user.uid
-        
-        const userDoc = await getDoc(doc(db, 'users', uid))
-        const userData = userDoc.exists() ? userDoc.data() : {}
-        const type = userData.type || 'client'
-        
-        setTimeout(() => {
-          setShowFaceModal(false)
-          navigate('home', {
-            user: {
-              uid,
-              email: result.user.email,
-              name: userData.name || '',
-              phone: userData.phone || '',
-              type: type,
-              category: userData.category || '',
-              profileComplete: userData.profileComplete || false,
-              createdAt: userData.createdAt || null,
-            }
-          })
-        }, 1500)
-      } catch (err) {
-        console.error('Face sign-in error:', err)
-        setTimeout(() => setShowFaceModal(false), 2500)
-      }
-    } else {
+
+    try {
+      const faceLoginFn = httpsCallable(functions, 'faceLogin')
+      const fnRes = await faceLoginFn({ email: cleanEmail, descriptor: liveDescriptor })
+      const token = fnRes?.data?.token
+      if (!token) throw new Error('Token biométrico inválido')
+
+      const result = await signInWithCustomToken(auth, token)
+      const uid = result.user.uid
+      localStorage.setItem('listo_saved_email', cleanEmail)
+      localStorage.removeItem('listo_saved_password')
+
+      const userDoc = await getDoc(doc(db, 'users', uid))
+      const userData = userDoc.exists() ? userDoc.data() : {}
+      const type = userData.type || 'client'
+
+      setStatus('success')
+      setMessage(lang === 'es' ? '¡Identidad verificada!' : 'Identity verified!')
+      setTimeout(() => {
+        setShowFaceModal(false)
+        navigate('home', {
+          user: {
+            uid,
+            email: result.user.email,
+            name: userData.name || '',
+            phone: userData.phone || '',
+            type: type,
+            category: userData.category || '',
+            profileComplete: userData.profileComplete || false,
+            createdAt: userData.createdAt || null,
+          }
+        })
+      }, 1200)
+    } catch (err) {
+      console.error('Face sign-in error:', err)
+      setStatus('error')
+      setMessage(err?.message || (lang === 'es' ? 'Rostro no reconocido o servicio no desplegado.' : 'Face not recognized.'))
       setTimeout(() => setShowFaceModal(false), 2500)
     }
   }

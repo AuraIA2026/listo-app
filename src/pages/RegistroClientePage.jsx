@@ -1,26 +1,9 @@
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import { doc, updateDoc } from "firebase/firestore";
 import { updateProfile } from "firebase/auth";
 import { db, auth } from "../firebase";
-
-const compressImage = (file) => new Promise((resolve, reject) => {
-  const reader = new FileReader();
-  reader.onload = (e) => {
-    const img = new Image();
-    img.onload = () => {
-      const MAX = 400;
-      let { width, height } = img;
-      if (width > height) { if (width > MAX) { height = Math.round(height * MAX / width); width = MAX; } }
-      else { if (height > MAX) { width = Math.round(width * MAX / height); height = MAX; } }
-      const canvas = document.createElement('canvas');
-      canvas.width = width; canvas.height = height;
-      canvas.getContext('2d').drawImage(img, 0, 0, width, height);
-      resolve(canvas.toDataURL('image/jpeg', 0.75));
-    };
-    img.onerror = reject; img.src = e.target.result;
-  };
-  reader.onerror = reject; reader.readAsDataURL(file);
-});
+import { useUserData } from "../useUserData";
+import { compressAvatarDataUrl, uploadProfilePhoto } from "../utils/uploadProfilePhoto";
 
 /* ─── PALETA ─────────────────────────────────────────────────── */
 const C = {
@@ -59,6 +42,7 @@ const TERMS = [
 
 /* ══════════════════════════════════════════════════════════════ */
 export default function RegistroClientePage({ userRole, onBack, onSuccess }) {
+  const { userData } = useUserData();
   const [open, setOpen] = useState({ 1: true });
   const [checks, setChecks] = useState({ c1: false, c2: false, c3: false });
   const [termExp, setTermExp] = useState(null);
@@ -67,9 +51,14 @@ export default function RegistroClientePage({ userRole, onBack, onSuccess }) {
   const [smsSent, setSmsSent] = useState(false);
   const [smsVerif, setSmsVerif] = useState(false);
   const [emailVerif, setEmailVerif] = useState(false);
-  const [avatar, setAvatar] = useState(auth.currentUser?.photoURL || null);
+  const existingPhoto = userData?.photoURL || userData?.avatar || userData?.profilePic || auth.currentUser?.photoURL || null;
+  const [avatar, setAvatar] = useState(existingPhoto);
   const fileInputRef = useRef(null);
   const cameraInputRef = useRef(null);
+
+  useEffect(() => {
+    if (!avatar && existingPhoto) setAvatar(existingPhoto);
+  }, [existingPhoto, avatar]);
 
   const [form, setForm] = useState({
     nombre: "", telefono: "", correo: "", ciudad: "",
@@ -84,7 +73,7 @@ export default function RegistroClientePage({ userRole, onBack, onSuccess }) {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const b64 = await compressImage(file);
+      const b64 = await compressAvatarDataUrl(file);
       setAvatar(b64);
     } catch (err) {
       console.error("Error al procesar foto:", err);
@@ -105,7 +94,8 @@ export default function RegistroClientePage({ userRole, onBack, onSuccess }) {
       return;
     }
 
-    if (!avatar && !auth.currentUser?.photoURL) {
+    const photoToSave = avatar || existingPhoto || null;
+    if (!photoToSave) {
       alert("Por favor agrega tu foto de perfil para completar tu cuenta.");
       setOpen(p => ({ ...p, 3: true }));
       return;
@@ -113,19 +103,21 @@ export default function RegistroClientePage({ userRole, onBack, onSuccess }) {
 
     if (auth.currentUser) {
       try {
-        const photoToSave = avatar || auth.currentUser?.photoURL || null;
+        const finalPhoto = photoToSave.startsWith('data:')
+          ? await uploadProfilePhoto(auth.currentUser.uid, photoToSave)
+          : photoToSave;
         const isProUser = userRole === 'pro' || auth.currentUser?.type === 'pro' || auth.currentUser?.role === 'professional';
         await updateDoc(doc(db, 'users', auth.currentUser.uid), {
           ...form,
-          photoURL: photoToSave,
-          avatar: photoToSave,
-          profilePic: photoToSave,
+          photoURL: finalPhoto,
+          avatar: finalPhoto,
+          profilePic: finalPhoto,
           ...(isProUser ? {} : { profileComplete: true }),
           phoneVerified: isVerified
         });
-        if (auth.currentUser && photoToSave) {
+        if (auth.currentUser && finalPhoto && !String(finalPhoto).startsWith('data:')) {
           try {
-            await updateProfile(auth.currentUser, { photoURL: photoToSave });
+            await updateProfile(auth.currentUser, { photoURL: finalPhoto });
           } catch(e) {}
         }
       } catch (err) {

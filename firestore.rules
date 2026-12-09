@@ -22,14 +22,24 @@ service cloud.firestore {
     // 1. USUARIOS (users)
     match /users/{userId} {
       // Público puede buscar perfiles (para que clientes vean a los profesionales)
-      allow read: if true;  
-      // Solo el propietario, el mapeo de su propio UID, o el administrador pueden editar los datos
-      allow write: if isAuth() && (
-        request.auth.uid == userId || 
-        isAdmin() || 
-        (request.resource.data.uid == request.auth.uid)
-      ); 
-      
+      allow read: if true;
+      // Crear perfil propio, admin, o documento de mapeo emailKey ({ uid })
+      allow create: if isAuth() && (
+        isAdmin() ||
+        (request.auth.uid == userId &&
+          (!('role' in request.resource.data) || request.resource.data.role != 'admin') &&
+          (!('isAdmin' in request.resource.data) || request.resource.data.isAdmin != true)) ||
+        (request.resource.data.uid == request.auth.uid && request.resource.data.keys().hasOnly(['uid']))
+      );
+      // Actualizar solo propio documento (sin escalar privilegios ni alterar balance/aprobación) o admin
+      allow update: if isAuth() && (
+        isAdmin() ||
+        (request.auth.uid == userId &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'isAdmin', 'balance', 'approved'])) ||
+        (request.resource.data.uid == request.auth.uid && request.resource.data.keys().hasOnly(['uid']))
+      );
+      allow delete: if isAuth() && (request.auth.uid == userId || isAdmin());
+
       // Colecciones anidadas (como historiales)
       match /{subcollections=**} {
         allow read, write: if isAuth() && (request.auth.uid == userId || isAdmin());
@@ -54,61 +64,78 @@ service cloud.firestore {
 
     // 3. PEDIDOS / ÓRDENES (orders)
     match /orders/{orderId} {
-      // Clientes, comandera de cocina del restaurante y repartidores pueden leer, crear y actualizar pedidos en vivo
-      allow read, create, update: if true;
-      allow delete: if isAdmin(); 
+      allow read, create, update: if isAuth();
+      allow delete: if isAdmin();
     }
 
     // 4. LOCALES DE PROFESIONALES Y RESTAURANTES (locales)
     match /locales/{localId} {
-      allow read, create, update: if true;
+      allow read: if true;
+      allow create, update: if isAuth();
       allow delete: if isAdmin() || (isAuth() && request.auth.uid == resource.data.proId);
     }
 
     // 4b. PRODUCTOS Y PLATILLOS (productos)
     match /productos/{prodId} {
-      allow read, create, update, delete: if true;
+      allow read: if true;
+      allow create, update, delete: if isAuth();
     }
 
     // 5. NOTIFICACIONES (notificaciones)
     match /notificaciones/{notifId} {
-      allow read, create, update, delete: if true;
+      allow read, create, update: if isAuth();
+      allow delete: if isAuth() && (isAdmin() || resource.data.userId == request.auth.uid);
     }
 
     // 6. PAGOS (payments)
     match /payments/{paymentId} {
       allow create: if true; // Permitir que la web pública registre intenciones de pago/transferencias
-      allow read, update, delete: if isAuth(); // Solo usuarios autenticados en la app pueden ver/validar pagos
+      allow read: if isAuth() && (
+        isAdmin() ||
+        resource.data.userId == request.auth.uid ||
+        resource.data.uid == request.auth.uid ||
+        resource.data.proId == request.auth.uid
+      );
+      allow update, delete: if isAdmin();
     }
 
     // 6b. COMPRAS DE PLANES (plan_purchases)
     match /plan_purchases/{purchaseId} {
       allow create: if true; // Permitir que la web pública registre compras
-      allow read, update, delete: if isAuth();
+      allow read: if isAuth() && (
+        isAdmin() ||
+        resource.data.userId == request.auth.uid ||
+        resource.data.uid == request.auth.uid ||
+        resource.data.proId == request.auth.uid
+      );
+      allow update, delete: if isAdmin();
     }
 
     // 6c. SOLICITUDES DE EDICION DE PERFIL (profile_edit_requests)
     match /profile_edit_requests/{requestId} {
       allow create: if isAuth();
-      allow read, update, delete: if isAuth();
+      allow read: if isAuth() && (isAdmin() || resource.data.userId == request.auth.uid);
+      allow update, delete: if isAdmin();
     }
 
     // 6e. HISTORIAS DE TRABAJO (historias)
     match /historias/{storyId} {
       allow read: if true;
-      allow create, update, delete: if true;
+      allow create, update: if isAuth();
+      allow delete: if isAdmin() || (isAuth() && (resource.data.userId == request.auth.uid || resource.data.proId == request.auth.uid));
     }
 
     // 6f. QUEJAS Y REPORTES (reports)
     match /reports/{reportId} {
       allow create: if isAuth();
-      allow read, update, delete: if isAuth();
+      allow read: if isAuth() && (isAdmin() || resource.data.reporterId == request.auth.uid);
+      allow update, delete: if isAdmin();
     }
 
     // 6g. SOLICITUDES DE COMERCIOS PARTNER (partner_requests)
     match /partner_requests/{requestId} {
-      allow create: if true; // Permitir que la web pública envíe solicitudes de comercio
-      allow read, update, delete: if true; // Administrador y app pueden validar y activar comercios
+      allow create, read: if true; // Web pública envía solicitud y escucha aprobación
+      allow update, delete: if isAdmin();
     }
 
     // 6h. DELIVERYS EN LÍNEA (ubicación en vivo) — el comercio los ve en el mapa
@@ -119,7 +146,7 @@ service cloud.firestore {
 
     // 6i. SOLICITUDES DE DELIVERY (comercio -> delivery)
     match /delivery_requests/{reqId} {
-      allow read, create, update: if true;
+      allow read, create, update: if isAuth();
       allow delete: if isAdmin();
     }
 

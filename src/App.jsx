@@ -1,8 +1,9 @@
 import { useState, useEffect, useRef, lazy, Suspense } from 'react'
 import { signOut } from 'firebase/auth'
-import { doc, onSnapshot, getDocs, collection, query, where, updateDoc } from 'firebase/firestore'
+import { doc, getDoc, onSnapshot, getDocs, collection, query, where, updateDoc } from 'firebase/firestore'
 import { auth, db } from './firebase'
-import { useUserData } from './useUserData'
+import { useUserData, hasUserProfilePhoto } from './useUserData'
+import QuickPhotoModal from './components/QuickPhotoModal'
 import { Capacitor } from '@capacitor/core'
 import { PushNotifications } from '@capacitor/push-notifications'
 
@@ -506,6 +507,7 @@ export default function App() {
   const banneredChatIds = useRef(new Set())
   const chatListenerReady = useRef(false)
   const currentPageRef = useRef('home')
+  const senderCacheRef = useRef(new Map())
 
   useEffect(() => { currentPageRef.current = currentPage }, [currentPage])
 
@@ -533,17 +535,25 @@ export default function App() {
         }
       }
 
-      import('firebase/firestore').then(({ doc: fd, getDoc }) => {
-        getDoc(fd(db, 'settings', 'appConfig')).then(snap => {
-          if (snap.exists()) {
-            const minV = snap.data().minVersion;
-            // Solo bloqueamos si la versión mínima requerida es estrictamente mayor que la instalada
-            if (minV && minV > currentVersion) {
-              setUpdateRequired(true);
-            }
+      getDoc(doc(db, 'settings', 'appConfig')).then(snap => {
+        if (snap.exists()) {
+          const minV = String(snap.data().minVersion || '');
+          const parseVer = (v) => v.split('.').map(n => parseInt(n, 10) || 0);
+          const minParts = parseVer(minV);
+          const curParts = parseVer(String(currentVersion || '0.0.0'));
+          const len = Math.max(minParts.length, curParts.length);
+          let isOutdated = false;
+          for (let i = 0; i < len; i++) {
+            const a = minParts[i] || 0;
+            const b = curParts[i] || 0;
+            if (a > b) { isOutdated = true; break; }
+            if (a < b) break;
           }
-        }).catch(() => { });
-      });
+          if (minV && isOutdated) {
+            setUpdateRequired(true);
+          }
+        }
+      }).catch(() => { });
     };
 
     checkVersion();
@@ -683,21 +693,28 @@ export default function App() {
           let senderName = userRole === 'pro' ? 'Cliente' : 'Profesional'
           let senderPhoto = null
           try {
-            const uSnap = await getDocs(query(collection(db, 'users'), where('__name__', '==', lastMsg.senderId)))
-            if (!uSnap.empty) {
-              const uData = uSnap.docs[0].data()
-              const isOfficialAdmin = Boolean(
-                uData.email === 'listopatron.app@gmail.com' ||
-                uData.email === 'artemediosrd@gmail.com' ||
-                uData.role === 'admin' ||
-                uData.isAdmin ||
-                lastMsg.isAdminMessage
-              )
-              senderName = isOfficialAdmin ? 'Listo Patrón Oficial ✅' : (uData.name || senderName)
-              senderPhoto = isOfficialAdmin ? '/logo-mamey.png' : (uData.photoURL || null)
-            } else if (lastMsg.isAdminMessage) {
-              senderName = 'Listo Patrón Oficial ✅'
-              senderPhoto = '/logo-mamey.png'
+            const cachedSender = senderCacheRef.current.get(lastMsg.senderId)
+            if (cachedSender) {
+              senderName = cachedSender.name
+              senderPhoto = cachedSender.photo
+            } else {
+              const uSnap = await getDoc(doc(db, 'users', lastMsg.senderId))
+              if (uSnap.exists()) {
+                const uData = uSnap.data()
+                const isOfficialAdmin = Boolean(
+                  uData.email === 'listopatron.app@gmail.com' ||
+                  uData.email === 'artemediosrd@gmail.com' ||
+                  uData.role === 'admin' ||
+                  uData.isAdmin ||
+                  lastMsg.isAdminMessage
+                )
+                senderName = isOfficialAdmin ? 'Listo Patrón Oficial ✅' : (uData.name || senderName)
+                senderPhoto = isOfficialAdmin ? '/logo-mamey.png' : (uData.photoURL || null)
+                senderCacheRef.current.set(lastMsg.senderId, { name: senderName, photo: senderPhoto })
+              } else if (lastMsg.isAdminMessage) {
+                senderName = 'Listo Patrón Oficial ✅'
+                senderPhoto = '/logo-mamey.png'
+              }
             }
           } catch (e) { }
           banneredChatIds.current.add(chatId)
@@ -981,6 +998,7 @@ export default function App() {
   }
 
   const handleLogout = async () => {
+    try { localStorage.removeItem('listo_saved_password') } catch (_) {}
     await signOut(auth)
     stopAlertSound()
     setCurrentPage('login')
@@ -996,6 +1014,13 @@ export default function App() {
   const effectivePage = (!authUser && !['register', 'login', 'policies'].includes(currentPage))
     ? 'register'
     : currentPage
+  const needsProfilePhoto = Boolean(
+    authUser &&
+    authReady &&
+    userData &&
+    !hasUserProfilePhoto(userData) &&
+    !['register', 'login', 'policies'].includes(effectivePage)
+  )
   const showBottom = PAGES_WITH_BOTTOM_NAV.includes(effectivePage) && Boolean(authUser)
   const showTop = PAGES_WITH_TOP_NAV.includes(effectivePage)
   const commonProps = { lang, navigate }
@@ -1051,6 +1076,15 @@ export default function App() {
       {showBottom && <BottomNav currentPage={effectivePage} navigate={navigate} lang={lang} userData={userData} />}
 
       <PwaInstallBanner />
+
+      <QuickPhotoModal
+        isOpen={needsProfilePhoto}
+        required={true}
+        user={userData}
+        lang={lang}
+        onLogout={handleLogout}
+        onClose={() => {}}
+      />
 
       {userData?.bonusMessage && (
         <BonusMessageModal bonus={userData.bonusMessage} userId={userData.uid} onClose={() => { }} />
@@ -1162,18 +1196,14 @@ export default function App() {
           onClose={() => setDetailsModalOrder(null)}
           onAccept={(id) => {
             stopAlertSound()
-            import('firebase/firestore').then(({ updateDoc, doc: fd }) => {
-              updateDoc(fd(db, 'orders', id), { status: 'accepted' })
-              setDetailsModalOrder(null)
-              navigate('tracking', { ...detailsModalOrder, status: 'accepted' })
-            })
+            updateDoc(doc(db, 'orders', id), { status: 'accepted' })
+            setDetailsModalOrder(null)
+            navigate('tracking', { ...detailsModalOrder, status: 'accepted' })
           }}
           onDecline={(id) => {
             stopAlertSound()
-            import('firebase/firestore').then(({ updateDoc, doc: fd }) => {
-              updateDoc(fd(db, 'orders', id), { status: 'cancelled' })
-              setDetailsModalOrder(null)
-            })
+            updateDoc(doc(db, 'orders', id), { status: 'cancelled' })
+            setDetailsModalOrder(null)
           }}
         />
       )}

@@ -1,8 +1,10 @@
 import React, { useState, useRef } from 'react';
-import { doc, updateDoc } from 'firebase/firestore';
-import { db } from '../firebase';
+import { doc, setDoc } from 'firebase/firestore';
+import { updateProfile } from 'firebase/auth';
+import { db, auth } from '../firebase';
+import { uploadProfilePhoto } from '../utils/uploadProfilePhoto';
 
-export default function QuickPhotoModal({ isOpen, onClose, user, onPhotoUpdated }) {
+export default function QuickPhotoModal({ isOpen, onClose, user, onPhotoUpdated, required = false, lang = 'es', onLogout }) {
   const [preview, setPreview] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -83,45 +85,68 @@ export default function QuickPhotoModal({ isOpen, onClose, user, onPhotoUpdated 
   };
 
   const handleSave = async () => {
-    if (!preview || !user?.uid) return;
+    const targetUid = user?.uid || auth.currentUser?.uid;
+    if (!preview || !targetUid) return;
     setLoading(true);
     setError('');
     try {
-      await updateDoc(doc(db, 'users', user.uid), {
-        photoURL: preview,
-        profilePhoto: preview,
-        avatarUrl: preview,
-        profileComplete: true,
-        photoUpdatedAt: new Date().toISOString()
-      });
+      const savedUrl = await uploadProfilePhoto(targetUid, preview);
+      const isProUser = Boolean(
+        user?.type === 'pro' ||
+        user?.role === 'professional' ||
+        user?.role === 'pro'
+      );
+      const payload = {
+        photoURL: savedUrl,
+        avatar: savedUrl,
+        profilePic: savedUrl,
+        profilePhoto: savedUrl,
+        avatarUrl: savedUrl,
+        photoUpdatedAt: new Date().toISOString(),
+        ...(!isProUser && user?.name && user?.phone ? { profileComplete: true } : {})
+      };
+      await setDoc(doc(db, 'users', targetUid), payload, { merge: true });
+
+      if (auth.currentUser && savedUrl && !savedUrl.startsWith('data:')) {
+        try {
+          await updateProfile(auth.currentUser, { photoURL: savedUrl });
+        } catch (_) {}
+      }
 
       try {
-        localStorage.setItem('user_photo_url', preview);
+        localStorage.setItem('user_photo_url', savedUrl);
         const stored = JSON.parse(localStorage.getItem('listoUserData') || '{}');
-        stored.photoURL = preview;
-        stored.profilePhoto = preview;
-        stored.profileComplete = true;
+        stored.photoURL = savedUrl;
+        stored.avatar = savedUrl;
+        stored.profilePic = savedUrl;
+        stored.profilePhoto = savedUrl;
+        if (!isProUser && user?.name && user?.phone) {
+          stored.profileComplete = true;
+        }
         localStorage.setItem('listoUserData', JSON.stringify(stored));
       } catch (_) {}
 
-      if (onPhotoUpdated) onPhotoUpdated(preview);
-      onClose();
+      if (onPhotoUpdated) onPhotoUpdated(savedUrl);
+      if (onClose) onClose();
     } catch (err) {
       console.error('Error guardando foto:', err);
-      setError('Error al guardar la foto. Intenta con una imagen más liviana.');
+      setError(lang === 'es'
+        ? 'Error al guardar la foto. Intenta con una imagen más liviana.'
+        : 'Error saving photo. Please try a smaller image.');
     } finally {
       setLoading(false);
     }
   };
 
   const handleModalClose = () => {
+    if (required) return;
     stopCamera();
-    onClose();
+    if (onClose) onClose();
   };
 
   return (
     <div
-      onClick={handleModalClose}
+      onClick={required ? undefined : handleModalClose}
       style={{
         position: 'fixed',
         inset: 0,
@@ -148,32 +173,42 @@ export default function QuickPhotoModal({ isOpen, onClose, user, onPhotoUpdated 
           position: 'relative'
         }}
       >
-        <button
-          onClick={handleModalClose}
-          style={{
-            position: 'absolute',
-            top: 14,
-            right: 14,
-            background: '#F1F5F9',
-            border: 'none',
-            borderRadius: '50%',
-            width: 32,
-            height: 32,
-            cursor: 'pointer',
-            fontSize: 14,
-            color: '#64748B',
-            fontWeight: 800
-          }}
-        >
-          ✕
-        </button>
+        {!required && (
+          <button
+            onClick={handleModalClose}
+            style={{
+              position: 'absolute',
+              top: 14,
+              right: 14,
+              background: '#F1F5F9',
+              border: 'none',
+              borderRadius: '50%',
+              width: 32,
+              height: 32,
+              cursor: 'pointer',
+              fontSize: 14,
+              color: '#64748B',
+              fontWeight: 800
+            }}
+          >
+            ✕
+          </button>
+        )}
 
         <div style={{ fontSize: 38, marginBottom: 6 }}>📸</div>
         <h3 style={{ margin: '0 0 4px', fontSize: 20, fontWeight: 900, color: '#0F172A', fontFamily: 'var(--display)' }}>
-          Añade tu Foto de Perfil
+          {required
+            ? (lang === 'es' ? 'Foto de Perfil Obligatoria' : 'Profile Photo Required')
+            : (lang === 'es' ? 'Añade tu Foto de Perfil' : 'Add Your Profile Photo')}
         </h3>
         <p style={{ margin: '0 0 18px', fontSize: 13, color: '#64748B', lineHeight: 1.4 }}>
-          Una foto real genera confianza inmediata en Listo Patrón y activa tu perfil al 100%.
+          {required
+            ? (lang === 'es'
+                ? 'Para activar y usar tu cuenta en Listo Patrón debes subir o tomarte una foto de perfil.'
+                : 'To activate and use your Listo Patrón account, you must upload or take a profile photo.')
+            : (lang === 'es'
+                ? 'Una foto real genera confianza inmediata en Listo Patrón y activa tu perfil al 100%.'
+                : 'A real photo builds immediate trust on Listo Patrón and activates your profile.')}
         </p>
 
         {error && (
@@ -293,6 +328,26 @@ export default function QuickPhotoModal({ isOpen, onClose, user, onPhotoUpdated 
             }}
           >
             {loading ? 'Guardando foto...' : '✅ Guardar Mi Foto de Perfil'}
+          </button>
+        )}
+
+        {required && onLogout && (
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => { stopCamera(); onLogout(); }}
+            style={{
+              marginTop: 12,
+              background: 'transparent',
+              border: 'none',
+              color: '#64748B',
+              fontSize: 12.5,
+              fontWeight: 700,
+              cursor: 'pointer',
+              textDecoration: 'underline'
+            }}
+          >
+            {lang === 'es' ? 'Cerrar sesión' : 'Sign out'}
           </button>
         )}
       </div>

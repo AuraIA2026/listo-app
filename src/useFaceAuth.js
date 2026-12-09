@@ -100,7 +100,29 @@ export function useFaceAuth() {
     }
   }, [loadModels, startCamera, stopCamera, getDescriptor])
 
-  // Verificar rostro al hacer login
+  // Captura descriptor facial en vivo para autenticación segura en servidor
+  const captureLoginDescriptor = useCallback(async () => {
+    try {
+      const faceapi = await loadModels()
+      await startCamera()
+      setStatus('ready')
+      setMessage('Mira hacia la cámara para verificar tu identidad')
+      await new Promise(r => setTimeout(r, 1500))
+
+      const liveDescriptor = await getDescriptor(faceapi)
+      stopCamera()
+      setStatus('scanning')
+      setMessage('Verificando identidad...')
+      return liveDescriptor
+    } catch (err) {
+      setStatus('error')
+      setMessage(err.message || 'Error al capturar rostro')
+      stopCamera()
+      return null
+    }
+  }, [loadModels, startCamera, stopCamera, getDescriptor])
+
+  // Verificar rostro al hacer login (modo legacy fallback)
   const verifyFace = useCallback(async (userId) => {
     try {
       const faceapi = await loadModels()
@@ -148,5 +170,5 @@ export function useFaceAuth() {
     }
   }, [loadModels, startCamera, stopCamera, getDescriptor])
 
-  return { videoRef, status, message, registerFace, verifyFace, stopCamera }
+  return { videoRef, status, message, registerFace, verifyFace, captureLoginDescriptor, setStatus, setMessage, stopCamera }
 }

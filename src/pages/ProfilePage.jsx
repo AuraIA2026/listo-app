@@ -14,6 +14,7 @@ import HistoriasViewerModal from '../components/HistoriasViewerModal'
 import { useStories } from '../hooks/useStories'
 import PhotoNoticeModal from '../components/PhotoNoticeModal'
 import { playSynthesizedTone, playNotificationChime } from '../utils/notifications'
+import { compressAvatarDataUrl, uploadProfilePhoto } from '../utils/uploadProfilePhoto'
 
 
 const txt = {
@@ -1015,13 +1016,14 @@ export default function ProfilePage({ lang, setLang, navigate, onLogout, initial
     setShowPhoto(false)
     setPhotoStatus('saving')
     try {
-      const base64 = await compressImage(file)
-      
+      const compressed = await compressAvatarDataUrl(file)
+      const uploadedPhoto = userData?.uid ? await uploadProfilePhoto(userData.uid, compressed) : compressed
+
       if (profileComplete || isProVerifComplete) {
          const docRef = await addDoc(collection(db, 'profile_edit_requests'), {
             userId: userData.uid,
             userName: userData.name,
-            requestedChanges: { photoURL: base64 },
+            requestedChanges: { photoURL: uploadedPhoto },
             status: 'pending',
             createdAt: serverTimestamp(),
             type: 'photo'
@@ -1035,7 +1037,7 @@ export default function ProfilePage({ lang, setLang, navigate, onLogout, initial
               editRequestId: docRef.id,
               userEmail: userData.email || '',
               userName: userData.name || 'Profesional',
-              requestedChanges: { photoURL: base64 },
+              requestedChanges: { photoURL: uploadedPhoto },
               type: 'new_edit_request_photo',
               title: '🖼️ SOLICITUD DE CAMBIO DE FOTO',
               text: `El profesional ${userData.name || 'Un profesional'} (${userData.email || 'Sin email'}) ha solicitado actualizar su foto de perfil.`,
@@ -1051,7 +1053,11 @@ export default function ProfilePage({ lang, setLang, navigate, onLogout, initial
          setTimeout(() => setPhotoStatus(null), 4000)
       } else {
          if (userData?.uid) {
-           await updateDoc(doc(db, 'users', userData.uid), { photoURL: base64 })
+           await updateDoc(doc(db, 'users', userData.uid), {
+             photoURL: uploadedPhoto,
+             avatar: uploadedPhoto,
+             profilePic: uploadedPhoto,
+           })
          }
          setPhotoStatus('saved')
          setTimeout(() => setPhotoStatus(null), 2500)
