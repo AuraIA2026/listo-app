@@ -23,7 +23,7 @@ const STICKER_PRESETS = [
   { id: 'ubicacion', label: '📍 Santo Domingo, RD' }
 ]
 
-export default function SubirHistoriaModal({ isOpen, onClose, userData, onStoryUploaded }) {
+export default function SubirHistoriaModal({ isOpen, onClose, userData, onStoryUploaded, onCompleteProfile }) {
   const [mediaType, setMediaType] = useState('image') // 'image' | 'video'
   const [mediaPreview, setMediaPreview] = useState(null)
   const [showPhotoNotice, setShowPhotoNotice] = useState(false)
@@ -651,20 +651,65 @@ export default function SubirHistoriaModal({ isOpen, onClose, userData, onStoryU
   if (!canPublish) {
     return createPortal(
       <div className="subir-historia-modal-overlay" onClick={onClose}>
-        <div className="subir-historia-modal-card" onClick={(e) => e.stopPropagation()} style={{ textAlign: 'center', padding: '28px 22px' }}>
-          <div style={{ fontSize: '46px', marginBottom: '10px' }}>🔒</div>
-          <h3 style={{ margin: '0 0 8px', fontSize: '18px', fontWeight: 900, color: '#0F172A' }}>
-            Perfil Incompleto
+        <div
+          className="subir-historia-modal-card"
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            textAlign: 'center',
+            padding: '28px 22px',
+            background: 'linear-gradient(145deg, #0F172A 0%, #1E1B4B 50%, #0F172A 100%)',
+            border: '1.5px solid rgba(239, 68, 68, 0.5)',
+            boxShadow: '0 25px 60px rgba(0, 0, 0, 0.85), 0 0 35px rgba(239, 68, 68, 0.25)',
+            borderRadius: '24px',
+            color: '#FFFFFF'
+          }}
+        >
+          <div style={{ fontSize: '48px', marginBottom: '10px' }}>🔒</div>
+          <div style={{ display: 'inline-block', background: 'rgba(239, 68, 68, 0.2)', border: '1px solid #EF4444', padding: '4px 12px', borderRadius: '20px', fontSize: '11px', fontWeight: 900, color: '#F87171', marginBottom: '10px' }}>
+            PERFIL INCOMPLETO
+          </div>
+          <h3 style={{ margin: '0 0 10px', fontSize: '19px', fontWeight: 900, color: '#FFFFFF' }}>
+            Completa tu perfil para publicar historias
           </h3>
-          <p style={{ margin: '0 0 18px', fontSize: '13.5px', color: '#475569', lineHeight: 1.5 }}>
-            Debes completar tu perfil antes de poder publicar una historia en Listo Patrón.
+          <p style={{ margin: '0 0 20px', fontSize: '13.5px', color: '#CBD5E1', lineHeight: 1.55 }}>
+            Para publicar una historia debes completar tu perfil en <strong style={{ color: '#FFFFFF' }}>Listo Patrón</strong>.
           </p>
+          {onCompleteProfile && (
+            <button
+              type="button"
+              onClick={onCompleteProfile}
+              style={{
+                width: '100%',
+                padding: '14px',
+                borderRadius: '16px',
+                border: 'none',
+                background: 'linear-gradient(135deg, #F26000 0%, #FF7A1A 100%)',
+                color: '#fff',
+                fontWeight: 900,
+                fontSize: '14.5px',
+                cursor: 'pointer',
+                marginBottom: '10px',
+                boxShadow: '0 6px 20px rgba(242, 96, 0, 0.45)'
+              }}
+            >
+              👉 ¡Ir a Completar mi Perfil!
+            </button>
+          )}
           <button
             type="button"
             onClick={onClose}
-            style={{ width: '100%', padding: '12px', borderRadius: '14px', border: 'none', background: '#F26000', color: '#fff', fontWeight: 800, cursor: 'pointer' }}
+            style={{
+              width: '100%',
+              padding: '11px',
+              borderRadius: '14px',
+              border: '1px solid rgba(255,255,255,0.18)',
+              background: 'rgba(255,255,255,0.08)',
+              color: '#E2E8F0',
+              fontWeight: 700,
+              cursor: 'pointer'
+            }}
           >
-            Entendido
+            Cerrar
           </button>
         </div>
       </div>,

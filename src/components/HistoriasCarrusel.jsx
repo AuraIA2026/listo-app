@@ -674,7 +674,8 @@ export default function HistoriasCarrusel({ userData, isPro, onHirePro, navigate
             </h3>
 
             <p style={{ fontSize: '13.5px', color: '#CBD5E1', lineHeight: 1.6, marginBottom: '22px' }}>
-              Para garantizar la seguridad, autenticidad y confianza en la comunidad de <strong>Listo Patrón</strong>, <strong style={{ color: '#F87171' }}>{isProUser ? 'los profesionales deben completar y aprobar su Verificación Profesional' : 'debes tener tu Perfil Completo (Foto, Nombre y Teléfono)'}</strong> para poder publicar Historias de Trabajo de 24h.
+              <strong style={{ color: '#FFFFFF' }}>Para publicar una historia debes completar tu perfil.</strong>{' '}
+              {isProUser ? 'Completa y aprueba tu Verificación Profesional para activar Historias de Trabajo de 24h.' : 'Asegúrate de tener tu Foto, Nombre y Teléfono completos para publicar Historias de Trabajo de 24h.'}
             </p>
 
             <button

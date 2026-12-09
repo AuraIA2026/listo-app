@@ -1179,6 +1179,10 @@ export default function ProfilePage({ lang, setLang, navigate, onLogout, initial
         isOpen={showSubirHistoria}
         onClose={() => setShowSubirHistoria(false)}
         userData={userData}
+        onCompleteProfile={() => {
+          setShowSubirHistoria(false)
+          handleMenu(userRole === 'pro' ? 'verification' : 'completar-perfil')
+        }}
       />
 
       <input ref={fileInputRef}   type="file" accept="image/*"               style={{ display:'none' }} onChange={handleFileSelected} />
@@ -1430,22 +1434,7 @@ export default function ProfilePage({ lang, setLang, navigate, onLogout, initial
 
         <button
           className="profile-menu-item"
-          onClick={() => {
-            const isAdminProfile = Boolean(
-              userData?.email === 'listopatron.app@gmail.com' ||
-              userData?.email === 'artemediosrd@gmail.com' ||
-              userData?.role === 'admin' ||
-              userData?.isAdmin === true
-            )
-            if (!profileComplete && !isAdminProfile) {
-              alert(lang === 'es'
-                ? '🔒 Debes completar tu perfil antes de poder publicar una historia.'
-                : '🔒 You must complete your profile before publishing a story.')
-              handleMenu(userRole === 'pro' ? 'verification' : 'completar-perfil')
-              return
-            }
-            setShowSubirHistoria(true)
-          }}
+          onClick={() => setShowSubirHistoria(true)}
           style={{
             background: profileComplete ? 'linear-gradient(135deg, #FFF3EC, #FFE6D5)' : '#F8FAFC',
             border: profileComplete ? '1px solid rgba(242,96,0,0.2)' : '1px solid #E2E8F0',
