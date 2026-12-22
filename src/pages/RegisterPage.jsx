@@ -73,7 +73,6 @@ const txt = {
 
 export default function RegisterPage({ lang, navigate }) {
   const T = txt[lang]
-  const [userType, setUserType] = useState('client')
   const [form, setForm] = useState({ name: '', email: '', phone: '', password: '', confirm: '', category: '', photo: '' })
   const [errors, setErrors] = useState({})
   const [loading, setLoading] = useState(false)
@@ -176,28 +175,18 @@ export default function RegisterPage({ lang, navigate }) {
         console.warn("Could not write to localStorage:", e)
       }
 
-      const expireDate = new Date()
-      expireDate.setDate(expireDate.getDate() + 90)
-
+      // Todo registro inicia como cliente; la opción de ser Profesional se elige dentro de la app en el menú hamburguesa
       const userPayload = {
         name: cleanName,
         email: cleanEmail,
         phone: cleanPhone,
-        type: userType, // 'client' o 'pro'
-        role: userType === 'pro' ? 'professional' : 'client',
+        type: 'client',
+        role: 'client',
         photoURL: savedPhotoUrl || null,
         avatar: savedPhotoUrl || null,
         profilePic: savedPhotoUrl || null,
-        profileComplete: userType === 'pro' ? false : Boolean(cleanName && cleanPhone && savedPhotoUrl),
+        profileComplete: Boolean(cleanName && cleanPhone && savedPhotoUrl),
         createdAt: serverTimestamp(),
-      }
-
-      if (userType === 'pro') {
-        userPayload.plan = 'basico'
-        userPayload.contracts = 3
-        userPayload.planStatus = 'active'
-        userPayload.available = false
-        userPayload.planExpirationDate = expireDate.toISOString()
       }
 
       // Guardar en Firestore (obligatorio para persistir perfil y foto)
@@ -213,9 +202,7 @@ export default function RegisterPage({ lang, navigate }) {
 
       // Mensaje Automático de Bienvenida
       try {
-        const welcomeText = userType === 'pro'
-          ? `¡Hola ${cleanName.split(' ')[0]}! Bienvenido a Listo Patrón como Profesional. Entra a tu Perfil, completa tus datos de Verificación y postúlate para recibir clientes.`
-          : `¡Hola ${cleanName.split(' ')[0]}! Bienvenido a Listo Patrón. Estamos felices de tenerte aquí. Explora nuestro directorio y contrata a los mejores profesionales hoy mismo.`
+        const welcomeText = `¡Hola ${cleanName.split(' ')[0]}! Bienvenido a Listo Patrón. Estamos felices de tenerte aquí. Explora nuestro directorio y contrata a los mejores profesionales hoy mismo.`
 
         await addDoc(collection(db, 'notificaciones'), {
           userId: userId,
@@ -344,34 +331,6 @@ export default function RegisterPage({ lang, navigate }) {
           <div className="auth-header">
             <h2 className="auth-title">{T.title}</h2>
             <p className="auth-sub">{T.sub}</p>
-          </div>
-
-          <div style={{ display: 'flex', gap: '8px', marginBottom: '16px', background: '#F1F5F9', padding: '4px', borderRadius: '14px' }}>
-            {[
-              { id: 'client', label: `👤 ${T.asClient}` },
-              { id: 'pro', label: `🛠️ ${T.asPro}` },
-            ].map(tab => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setUserType(tab.id)}
-                style={{
-                  flex: 1,
-                  padding: '9px 12px',
-                  borderRadius: '10px',
-                  border: 'none',
-                  fontSize: '13px',
-                  fontWeight: 800,
-                  cursor: 'pointer',
-                  background: userType === tab.id ? '#F26000' : 'transparent',
-                  color: userType === tab.id ? '#FFFFFF' : '#475569',
-                  boxShadow: userType === tab.id ? '0 2px 8px rgba(242,96,0,0.25)' : 'none',
-                  transition: 'all 0.15s ease'
-                }}
-              >
-                {tab.label}
-              </button>
-            ))}
           </div>
 
           <div className="auth-form">
