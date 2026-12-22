@@ -33,6 +33,8 @@ import opinionesIcon from '../assets/icons/opiniones.png'
 import compartirIcon from '../assets/icons/compartir.png'
 import logoListo from '../assets/logo-mamey.png'
 import ProfessionMameyIcon from '../components/ProfessionMameyIcon'
+import { CompactBusyCountdown } from '../components/ProAvailabilityCountdown'
+import { computeEstimatedFinishMs } from '../utils/workTimerUtils'
 import './SearchPage.css'
 
 const SearchCategoryMameyIcon = ({ id, active }) => {
@@ -758,6 +760,7 @@ export default function SearchPage({ lang = 'es', navigate, initialCategory = 'a
   const [sortBy,            setSortBy]            = useState('all')
   const [rawProfessionals,  setRawProfessionals]  = useState([])
   const [busyProIds,        setBusyProIds]        = useState(() => new Set())
+  const [busyProUntilMap,   setBusyProUntilMap]   = useState({})
   const [loading,           setLoading]           = useState(true)
   const [foodProducts,      setFoodProducts]      = useState([])
   const [foodStores,        setFoodStores]        = useState([])
@@ -950,12 +953,20 @@ export default function SearchPage({ lang = 'es', navigate, initialCategory = 'a
     )
     const unsubBusy = onSnapshot(qBusy, (snap) => {
       const busy = new Set()
+      const untilMap = {}
       snap.forEach((docSnap) => {
         const d = docSnap.data()
         if (d.type === 'delivery' || d.fulfillmentType === 'pickup' || d.source === 'pedidos_listo') return
-        if (d.proId) busy.add(d.proId)
+        if (d.proId) {
+          busy.add(d.proId)
+          const endMs = computeEstimatedFinishMs(d)
+          if (endMs && (!untilMap[d.proId] || endMs > untilMap[d.proId])) {
+            untilMap[d.proId] = endMs
+          }
+        }
       })
       setBusyProIds(busy)
+      setBusyProUntilMap(untilMap)
     }, () => {})
     return () => unsubBusy()
   }, [])
@@ -1022,7 +1033,10 @@ export default function SearchPage({ lang = 'es', navigate, initialCategory = 'a
           experience:   data.experience || data.verificacion?.experiencia || '1 año',
           avatar:       (data.name || 'P').substring(0, 2).toUpperCase(),
           rawAvailable: data.available,
-          busy:         data.busy === true,
+          busy:         data.busy === true || data.isBusyWorking === true,
+          isBusyWorking: data.isBusyWorking === true,
+          busyUntilMs:  typeof data.busyUntilMs === 'number' ? data.busyUntilMs : null,
+          busyWorkLabel: data.busyWorkLabel || '',
           status:       data.status || null,
           planStatus:   data.planStatus || null,
           contracts:    Number(data.contracts || 0),
@@ -1064,9 +1078,10 @@ export default function SearchPage({ lang = 'es', navigate, initialCategory = 'a
         ...p,
         available,
         availabilityStatus, // 'available' | 'busy' | 'inactive'
+        busyUntilMs: busyProUntilMap[p.id] || (p.isBusyWorking ? p.busyUntilMs : null) || null,
       }
     })
-  }, [rawProfessionals, busyProIds])
+  }, [rawProfessionals, busyProIds, busyProUntilMap])
 
   const userCity = useMemo(() => getUserCityInfo(userData, activeProvince), [userData, activeProvince])
   const hasSearchQuery = search.trim().length > 0
@@ -1732,6 +1747,9 @@ export default function SearchPage({ lang = 'es', navigate, initialCategory = 'a
                       {lang === 'es' ? (subCat?.labelEs || mainCat?.labelEs || pro.category) : (subCat?.labelEn || mainCat?.labelEn || pro.category)}
                       <span style={{marginLeft: '6px', fontSize: '10px', textTransform: 'uppercase', background: 'linear-gradient(135deg, #FF6B00, #FF3D00)', color: '#fff', padding: '2px 8px', borderRadius: '6px', fontWeight: '900', boxShadow: '0 2px 8px rgba(255,107,0,0.4)', textShadow: '0 1px 2px rgba(0,0,0,0.3)'}}>✨ VIP</span>
                     </p>
+                    {pro.availabilityStatus === 'busy' && pro.busyUntilMs && (
+                      <CompactBusyCountdown targetEndMs={pro.busyUntilMs} lang={lang} />
+                    )}
                   </div>
                   <div style={{ textAlign: 'right' }}>
                     <p className="pro-location" style={{ margin: 0, fontSize: '13px' }}>📍 {pro.location}</p>
@@ -1892,6 +1910,9 @@ export default function SearchPage({ lang = 'es', navigate, initialCategory = 'a
                     </span>
                   )}
                 </h3>
+                {pro.availabilityStatus === 'busy' && pro.busyUntilMs && (
+                  <CompactBusyCountdown targetEndMs={pro.busyUntilMs} lang={lang} />
+                )}
                 <p className="pro-cat">
                   {(subCat?.image || mainCat?.image) ? <img src={subCat?.image || mainCat?.image} style={{ width: '16px', height: '16px', objectFit: 'contain', verticalAlign: 'middle', marginRight: '4px' }} alt="" /> : (subCat?.icon || mainCat?.icon || '🔧')}{' '}
                   {lang === 'es' ? (subCat?.labelEs || mainCat?.labelEs || pro.category) : (subCat?.labelEn || mainCat?.labelEn || pro.category)}

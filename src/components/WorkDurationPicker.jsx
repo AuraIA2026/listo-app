@@ -6,20 +6,22 @@ import {
 } from '../utils/workTimerUtils'
 
 /**
- * Selector rápido de tiempo estimado de finalización del trabajo.
+ * Selector rápido de tiempo estimado (minutos, horas o días) para terminar un trabajo.
  * Se muestra al profesional al momento de cerrar el trato ("Trato hecho").
  */
 export default function WorkDurationPicker({ valueMinutes = 60, onChange, lang = 'es' }) {
   const isEs = lang === 'es'
   const [customOpen, setCustomOpen] = useState(false)
   const [customAmount, setCustomAmount] = useState('2')
-  const [customUnit, setCustomUnit] = useState('hours') // 'minutes' | 'hours'
+  const [customUnit, setCustomUnit] = useState('days') // 'minutes' | 'hours' | 'days'
 
   const applyCustom = (rawVal, unit) => {
     const n = Number(rawVal)
     if (!Number.isFinite(n) || n <= 0) return
-    const mins = unit === 'hours' ? Math.round(n * 60) : Math.round(n)
-    const clamped = Math.max(10, Math.min(24 * 60, mins))
+    let mins = Math.round(n)
+    if (unit === 'hours') mins = Math.round(n * 60)
+    else if (unit === 'days') mins = Math.round(n * 1440)
+    const clamped = Math.max(10, Math.min(30 * 1440, mins))
     if (onChange) onChange(clamped)
   }
 
@@ -45,12 +47,12 @@ export default function WorkDurationPicker({ valueMinutes = 60, onChange, lang =
         gap: 6,
       }}>
         <span>⏱️</span>
-        <span>{isEs ? 'Tiempo estimado para terminar el trabajo' : 'Estimated time to complete the job'}</span>
+        <span>{isEs ? 'Tiempo o días estimados para terminar' : 'Estimated time or days to finish'}</span>
       </p>
       <p style={{ margin: '0 0 10px', fontSize: 11.5, color: '#7C2D12', lineHeight: 1.35 }}>
         {isEs
-          ? 'Indícale al cliente en cuánto tiempo aproximado terminarás este contrato:'
-          : 'Let the client know approximately how long this job will take:'}
+          ? 'Se mostrará al cliente y en tu perfil como conteo regresivo hasta quedar disponible:'
+          : 'This will show to the client and on your profile as a live availability countdown:'}
       </p>
 
       <div style={{
@@ -75,7 +77,7 @@ export default function WorkDurationPicker({ valueMinutes = 60, onChange, lang =
                 border: active ? '1.5px solid #F26000' : '1.5px solid #FED7AA',
                 background: active ? 'linear-gradient(135deg, #F26000, #EA580C)' : '#FFFFFF',
                 color: active ? '#FFFFFF' : '#7C2D12',
-                fontSize: 12,
+                fontSize: 11.5,
                 fontWeight: 800,
                 cursor: 'pointer',
                 boxShadow: active ? '0 3px 10px rgba(242,96,0,0.28)' : 'none',
@@ -88,7 +90,7 @@ export default function WorkDurationPicker({ valueMinutes = 60, onChange, lang =
         })}
       </div>
 
-      {/* Opción de tiempo personalizado */}
+      {/* Opción de tiempo o días personalizados */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 10 }}>
         <button
           type="button"
@@ -108,7 +110,7 @@ export default function WorkDurationPicker({ valueMinutes = 60, onChange, lang =
             cursor: 'pointer',
           }}
         >
-          ✏️ {isEs ? 'Otro tiempo' : 'Custom time'}
+          ✏️ {isEs ? 'Otro tiempo / días' : 'Custom time / days'}
         </button>
 
         {customOpen && (
@@ -116,15 +118,15 @@ export default function WorkDurationPicker({ valueMinutes = 60, onChange, lang =
             <input
               type="number"
               min="1"
-              max={customUnit === 'hours' ? 24 : 720}
-              step={customUnit === 'hours' ? '0.5' : '5'}
+              max={customUnit === 'days' ? 30 : customUnit === 'hours' ? 72 : 720}
+              step={customUnit === 'minutes' ? '5' : '1'}
               value={customAmount}
               onChange={(e) => {
                 setCustomAmount(e.target.value)
                 applyCustom(e.target.value, customUnit)
               }}
               style={{
-                width: 66,
+                width: 64,
                 padding: '6px 8px',
                 borderRadius: 10,
                 border: '1.5px solid #F26000',
@@ -154,6 +156,7 @@ export default function WorkDurationPicker({ valueMinutes = 60, onChange, lang =
             >
               <option value="minutes">{isEs ? 'min' : 'min'}</option>
               <option value="hours">{isEs ? 'horas' : 'hours'}</option>
+              <option value="days">{isEs ? 'días' : 'days'}</option>
             </select>
           </div>
         )}

@@ -1132,6 +1132,7 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
     const startedNowMs = Date.now()
     const cleanMins = Math.max(10, Math.round(Number(estMinutes) || 60))
     const finalLabel = estLabel || formatWorkDurationLabel(cleanMins, lang)
+    const estimatedFinishAtMs = startedNowMs + cleanMins * 60000
     try {
       await updateDoc(doc(db, 'orders', o.id), {
         status: 'working',
@@ -1139,8 +1140,18 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
         workingStartedAtMs: startedNowMs,
         estimatedWorkMinutes: cleanMins,
         estimatedWorkLabel: finalLabel,
+        estimatedFinishAtMs,
         updatedAt: serverTimestamp(),
       })
+      const myProUid = auth.currentUser?.uid || o.proId
+      if (myProUid) {
+        updateDoc(doc(db, 'users', myProUid), {
+          isBusyWorking: true,
+          busyUntilMs: estimatedFinishAtMs,
+          busyOrderId: o.id,
+          busyWorkLabel: finalLabel,
+        }).catch(() => {})
+      }
       if (o.clientId) {
         await addDoc(collection(db, 'notificaciones'), {
           userId:    o.clientId,
@@ -1337,6 +1348,17 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
         ...o,
         proId: o.proId || auth.currentUser?.uid || null,
       })
+
+      // Liberar estado "Profesional ocupado" y temporizador regresivo en su perfil
+      const myProUid = auth.currentUser?.uid || o.proId
+      if (myProUid) {
+        updateDoc(doc(db, 'users', myProUid), {
+          isBusyWorking: false,
+          busyUntilMs: null,
+          busyOrderId: null,
+          busyWorkLabel: null,
+        }).catch(() => {})
+      }
 
       // Cerrar chat flotante si estaba abierto para este contrato
       setChatTarget(prev => (

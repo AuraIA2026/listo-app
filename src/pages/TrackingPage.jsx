@@ -1009,6 +1009,7 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
     const startedNowMs = Date.now()
     const cleanMins = Math.max(10, Math.round(Number(estMinutes) || 60))
     const finalLabel = estLabel || formatWorkDurationLabel(cleanMins, lang)
+    const estimatedFinishAtMs = startedNowMs + cleanMins * 60000
 
     setTratoConfirming(true) // inicia animación
     setWorkingStartedAtMs(startedNowMs)
@@ -1024,8 +1025,19 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
           workingStartedAtMs: startedNowMs,
           estimatedWorkMinutes: cleanMins,
           estimatedWorkLabel: finalLabel,
+          estimatedFinishAtMs,
           updatedAt: serverTimestamp(),
         })
+      }
+      // Publicar estado ocupado con temporizador regresivo en el perfil del profesional
+      const myProUid = auth.currentUser?.uid || orderProId || professional?.proId
+      if (myProUid) {
+        updateDoc(doc(db, 'users', myProUid), {
+          isBusyWorking: true,
+          busyUntilMs: estimatedFinishAtMs,
+          busyOrderId: professional?.id || null,
+          busyWorkLabel: finalLabel,
+        }).catch(() => {})
       }
       const proDisplayName = professional?.proName || auth.currentUser?.displayName || 'El profesional'
       if (professional?.clientId) {
@@ -1071,6 +1083,17 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
         clientId: orderClientId || professional?.clientId || null,
         proId: orderProId || professional?.proId || auth.currentUser?.uid || null,
       })
+
+      // Liberar estado "Profesional ocupado" y quitar temporizador regresivo del perfil
+      const myProUid = auth.currentUser?.uid || orderProId || professional?.proId
+      if (myProUid) {
+        updateDoc(doc(db, 'users', myProUid), {
+          isBusyWorking: false,
+          busyUntilMs: null,
+          busyOrderId: null,
+          busyWorkLabel: null,
+        }).catch(() => {})
+      }
 
       const targetClient = orderClientId || professional?.clientId
       if (targetClient) {

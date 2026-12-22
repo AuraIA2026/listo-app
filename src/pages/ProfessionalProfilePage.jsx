@@ -9,7 +9,9 @@ import StoryAvatar from '../components/StoryAvatar'
 import { useStories } from '../hooks/useStories'
 import ExoticWorkPortfolio from '../components/ExoticWorkPortfolio'
 import PhotoNoticeModal from '../components/PhotoNoticeModal'
+import ProAvailabilityCountdown from '../components/ProAvailabilityCountdown'
 import { subscribeActiveContract } from '../utils/activeContractGuard'
+import { computeEstimatedFinishMs } from '../utils/workTimerUtils'
 import './ProfessionalProfilePage.css'
 
 const txt = {
@@ -19,7 +21,7 @@ const txt = {
     book: 'Contratar',
     chat: 'Enviar mensaje',
     available: 'Disponible ahora',
-    busy: 'Ocupado',
+    busy: 'Profesional ocupado',
     writeReview: 'Escribe tu reseña',
     reviewPlaceholder: 'Describe tu experiencia con este profesional...',
     submitReview: 'Publicar reseña',
@@ -45,7 +47,7 @@ const txt = {
     book: 'Book service',
     chat: 'Send message',
     available: 'Available now',
-    busy: 'Busy',
+    busy: 'Professional busy',
     writeReview: 'Write your review',
     reviewPlaceholder: 'Describe your experience with this professional...',
     submitReview: 'Post review',
@@ -348,6 +350,95 @@ export default function ProfessionalProfilePage({ lang = 'es', navigate, profess
   const [showGuaranteeModal, setShowGuaranteeModal] = useState(false)
   const [showPhotoNotice, setShowPhotoNotice] = useState(false)
   const [photoNoticeTarget, setPhotoNoticeTarget] = useState(null)
+  const [liveBusyInfo, setLiveBusyInfo] = useState({
+    isBusy: false,
+    busyUntilMs: null,
+    workLabel: '',
+  })
+  const [liveProDoc, setLiveProDoc] = useState(null)
+
+  // Escuchar en tiempo real el perfil del profesional + sus órdenes activas para mostrar
+  // "🔴 Profesional ocupado" y el temporizador regresivo "Este profesional estará disponible en:"
+  useEffect(() => {
+    const proUid = displayPro.uid || displayPro.id
+    if (!proUid || typeof proUid !== 'string') {
+      setLiveBusyInfo({ isBusy: false, busyUntilMs: null, workLabel: '' })
+      return
+    }
+
+    let userSnapData = null
+    let activeOrderData = null
+
+    const recompute = () => {
+      if (activeOrderData) {
+        const endMs = computeEstimatedFinishMs(activeOrderData)
+        setLiveBusyInfo({
+          isBusy: true,
+          busyUntilMs: endMs || (userSnapData?.isBusyWorking ? userSnapData.busyUntilMs : null) || null,
+          workLabel: activeOrderData.estimatedWorkLabel || userSnapData?.busyWorkLabel || '',
+        })
+        return
+      }
+      if (userSnapData?.isBusyWorking && userSnapData?.busyUntilMs) {
+        setLiveBusyInfo({
+          isBusy: true,
+          busyUntilMs: userSnapData.busyUntilMs,
+          workLabel: userSnapData.busyWorkLabel || '',
+        })
+        return
+      }
+      setLiveBusyInfo({ isBusy: false, busyUntilMs: null, workLabel: '' })
+    }
+
+    const unsubUser = onSnapshot(doc(db, 'users', proUid), (snap) => {
+      if (snap.exists()) {
+        userSnapData = snap.data()
+        setLiveProDoc(userSnapData)
+      } else {
+        userSnapData = null
+      }
+      recompute()
+    }, () => {})
+
+    const qOrders = query(
+      collection(db, 'orders'),
+      where('proId', '==', proUid)
+    )
+    const ACTIVE_STATUSES = ['working', 'accepted', 'confirmado', 'onway', 'arrived', 'trato']
+    const unsubOrders = onSnapshot(qOrders, (snap) => {
+      const candidates = []
+      snap.forEach((docSnap) => {
+        const d = docSnap.data()
+        if (d.type === 'delivery' || d.fulfillmentType === 'pickup' || d.source === 'pedidos_listo') return
+        const st = String(d.status || '').toLowerCase().trim()
+        if (ACTIVE_STATUSES.includes(st)) {
+          candidates.push({ id: docSnap.id, ...d })
+        }
+      })
+      // Priorizar órdenes en estado 'working' con tiempo estimado, y luego las más recientes
+      candidates.sort((a, b) => {
+        const aWork = a.status === 'working' ? 1 : 0
+        const bWork = b.status === 'working' ? 1 : 0
+        if (bWork !== aWork) return bWork - aWork
+        const aEnd = computeEstimatedFinishMs(a) || 0
+        const bEnd = computeEstimatedFinishMs(b) || 0
+        if (bEnd !== aEnd) return bEnd - aEnd
+        return (b.updatedAt?.seconds || b.createdAt?.seconds || 0) - (a.updatedAt?.seconds || a.createdAt?.seconds || 0)
+      })
+      activeOrderData = candidates[0] || null
+      recompute()
+    }, () => {})
+
+    return () => {
+      unsubUser()
+      unsubOrders()
+    }
+  }, [displayPro.uid, displayPro.id])
+
+  const effectiveAvailable = liveProDoc && typeof liveProDoc.available === 'boolean'
+    ? liveProDoc.available
+    : Boolean(displayPro.available)
+  const isProBusyNow = Boolean(liveBusyInfo.isBusy)
 
   const handleRequestPhotoNotice = (target) => {
     setPhotoNoticeTarget(target)
@@ -851,8 +942,12 @@ export default function ProfessionalProfilePage({ lang = 'es', navigate, profess
         <div className="pro-info-main">
           <p className="pro-location">📍 {displayPro.location}</p>
           <div className="pro-badges">
-            <span className={`pro-status-badge ${displayPro.available ? 'avail' : 'busy'}`}>
-              {displayPro.available ? T.available : T.busy}
+            <span className={`pro-status-badge ${isProBusyNow ? 'busy' : (effectiveAvailable ? 'avail' : 'busy')}`}>
+              {isProBusyNow
+                ? `🔴 ${T.busy}`
+                : effectiveAvailable
+                  ? `🟢 ${T.available}`
+                  : (lang === 'es' ? '⚫ No disponible' : '⚫ Unavailable')}
             </span>
             <span className="pro-verified-badge">✓ {T.verifiedPro}</span>
             <span className="pro-verified-badge" style={{ background: '#ECFDF5', color: '#059669', borderColor: '#A7F3D0' }}>🪪 {lang === 'es' ? 'Cédula Validada' : 'ID Verified'}</span>
@@ -860,6 +955,15 @@ export default function ProfessionalProfilePage({ lang = 'es', navigate, profess
           </div>
         </div>
       </div>
+
+      {/* Temporizador regresivo en vivo cuando el profesional está ocupado */}
+      {isProBusyNow && (
+        <ProAvailabilityCountdown
+          targetEndMs={liveBusyInfo.busyUntilMs}
+          workLabel={liveBusyInfo.workLabel}
+          lang={lang}
+        />
+      )}
 
       {/* Banner interactivo de Garantía de Satisfacción 24h */}
       <div 
