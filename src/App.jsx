@@ -1195,11 +1195,29 @@ export default function App() {
         <OrderDetailsModal
           order={detailsModalOrder} lang={lang}
           onClose={() => setDetailsModalOrder(null)}
-          onAccept={(id) => {
+          onAccept={async (id, eta) => {
             stopAlertSound()
-            updateDoc(doc(db, 'orders', id), { status: 'accepted' })
+            let proCoords = null
+            if (typeof navigator !== 'undefined' && navigator.geolocation) {
+              proCoords = await new Promise((resolve) => {
+                let done = false
+                const finish = (val) => { if (!done) { done = true; resolve(val) } }
+                const t = setTimeout(() => finish(null), 2500)
+                navigator.geolocation.getCurrentPosition(
+                  (pos) => { clearTimeout(t); finish({ lat: pos.coords.latitude, lng: pos.coords.longitude, updatedAt: Date.now() }) },
+                  () => { clearTimeout(t); finish(null) },
+                  { enableHighAccuracy: true, timeout: 2200, maximumAge: 30000 }
+                )
+              })
+            }
+            updateDoc(doc(db, 'orders', id), {
+              status: 'accepted',
+              ...(eta ? { estimatedTime: eta } : {}),
+              ...(proCoords ? { proCoords } : {}),
+            }).catch(() => {})
+            const acceptedOrder = { ...detailsModalOrder, status: 'accepted', ...(eta ? { estimatedTime: eta } : {}), ...(proCoords ? { proCoords } : {}) }
             setDetailsModalOrder(null)
-            navigate('tracking', { ...detailsModalOrder, status: 'accepted' })
+            navigate('tracking', acceptedOrder)
           }}
           onDecline={(id) => {
             stopAlertSound()

@@ -203,6 +203,27 @@ export default function BookingPage({ lang = 'es', navigate, professional, userD
       const clientEmail = auth.currentUser ? auth.currentUser.email : 'cliente@pedidoslisto.com';
       const clientDisplayName = userData?.name || (auth.currentUser ? (auth.currentUser.displayName || auth.currentUser.email.split('@')[0]) : 'Cliente Listo');
 
+      // Asegurar coordenadas GPS reales antes de guardar la orden (nunca dejar null si el GPS está disponible)
+      let finalCoords = addressCoords ? { lat: addressCoords.lat, lng: addressCoords.lng } : null
+      if (!finalCoords && typeof navigator !== 'undefined' && navigator.geolocation) {
+        finalCoords = await new Promise((resolve) => {
+          let done = false
+          const finish = (val) => { if (!done) { done = true; resolve(val) } }
+          const guardTimer = setTimeout(() => finish(null), 4500)
+          navigator.geolocation.getCurrentPosition(
+            (pos) => { clearTimeout(guardTimer); finish({ lat: pos.coords.latitude, lng: pos.coords.longitude }) },
+            () => {
+              navigator.geolocation.getCurrentPosition(
+                (pos) => { clearTimeout(guardTimer); finish({ lat: pos.coords.latitude, lng: pos.coords.longitude }) },
+                () => { clearTimeout(guardTimer); finish(null) },
+                { enableHighAccuracy: false, timeout: 3000, maximumAge: 120000 }
+              )
+            },
+            { enableHighAccuracy: true, timeout: 3500, maximumAge: 60000 }
+          )
+        })
+      }
+
       const orderData = {
         clientId: clientUid,
         clientEmail: clientEmail,
@@ -219,7 +240,7 @@ export default function BookingPage({ lang = 'es', navigate, professional, userD
         timeToken: isEmergency ? (lang === 'es' ? 'Lo antes posible (ASAP)' : 'ASAP') : selectedTime,
         clientAddress: address,
         address: address,
-        coords: addressCoords ? { lat: addressCoords.lat, lng: addressCoords.lng } : null,
+        coords: finalCoords,
         serviceDesc: notes,
         notes: notes,
         problemPhotos: problemPhotos.length > 0 ? problemPhotos : [],

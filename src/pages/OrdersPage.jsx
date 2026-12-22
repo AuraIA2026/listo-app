@@ -939,10 +939,28 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
   }
 
   const handleAccept = async (id, eta) => {
-    await updateDoc(doc(db, 'orders', id), { status:'accepted', estimatedTime: eta || 15, acceptedAt: serverTimestamp() }).catch(()=>{})
+    let proCoords = null
+    if (typeof navigator !== 'undefined' && navigator.geolocation) {
+      proCoords = await new Promise((resolve) => {
+        let done = false
+        const finish = (val) => { if (!done) { done = true; resolve(val) } }
+        const t = setTimeout(() => finish(null), 2500)
+        navigator.geolocation.getCurrentPosition(
+          (pos) => { clearTimeout(t); finish({ lat: pos.coords.latitude, lng: pos.coords.longitude, updatedAt: Date.now() }) },
+          () => { clearTimeout(t); finish(null) },
+          { enableHighAccuracy: true, timeout: 2200, maximumAge: 30000 }
+        )
+      })
+    }
+    await updateDoc(doc(db, 'orders', id), {
+      status: 'accepted',
+      estimatedTime: eta || 15,
+      acceptedAt: serverTimestamp(),
+      ...(proCoords ? { proCoords } : {}),
+    }).catch(() => {})
     await deleteNotifsByOrderId(id, notifs)
     setDetailsOrder(null)
-    if (detailsOrder) navigate('tracking', { ...detailsOrder, status:'accepted', estimatedTime: eta || 15 })
+    if (detailsOrder) navigate('tracking', { ...detailsOrder, status: 'accepted', estimatedTime: eta || 15, ...(proCoords ? { proCoords } : {}) })
   }
 
   // Rechazar desde el modal de detalles → pasa por la confirmación

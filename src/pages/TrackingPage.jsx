@@ -390,25 +390,33 @@ function MapBoundsFitter({ pos1, pos2 }) {
   }, [map])
 
   useEffect(() => {
-    if (!pos1) return
+    if (!pos1 && !pos2) return
     try {
       const prev = lastFitRef.current
-      const p1Moved = !prev.pos1 || getDistanceInMeters(prev.pos1, pos1) > 25
-      const p2Moved = Boolean(pos2) !== Boolean(prev.pos2) || (pos2 && prev.pos2 && getDistanceInMeters(prev.pos2, pos2) > 25)
+      const p1Moved = Boolean(pos1) !== Boolean(prev.pos1) || (pos1 && prev.pos1 && getDistanceInMeters(prev.pos1, pos1) > 20)
+      const p2Moved = Boolean(pos2) !== Boolean(prev.pos2) || (pos2 && prev.pos2 && getDistanceInMeters(prev.pos2, pos2) > 20)
 
       if (prev.fitted && userDraggedRef.current) return
       if (prev.fitted && !p1Moved && !p2Moved) return
 
       lastFitRef.current = { pos1, pos2, fitted: true }
 
-      const dist = pos2 ? getDistanceInMeters(pos1, pos2) : 0
-      if (!pos2 || dist < 120) {
-        const center = pos2 ? [(pos1[0] + pos2[0]) / 2, (pos1[1] + pos2[1]) / 2] : pos1
+      const activeA = pos1 || pos2
+      const activeB = pos1 && pos2 ? pos2 : null
+
+      if (!activeB) {
+        map.setView(activeA, 17, { animate: prev.fitted })
+        return
+      }
+
+      const dist = getDistanceInMeters(activeA, activeB)
+      if (dist < 120) {
+        const center = [(activeA[0] + activeB[0]) / 2, (activeA[1] + activeB[1]) / 2]
         map.setView(center, 17, { animate: prev.fitted })
         return
       }
 
-      const bounds = L.latLngBounds([pos1, pos2])
+      const bounds = L.latLngBounds([activeA, activeB])
       map.fitBounds(bounds, {
         paddingTopLeft: [48, 56],
         paddingBottomRight: [48, 56],
@@ -527,16 +535,31 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
     uid:      userRole === 'pro' ? (professional?.clientId || professional?.otherUid) : (professional?.proId || professional?.otherUid || professional?.uid),
   }
 
-  const fallbackClientPos = [18.4745, -69.9310] // S.D. solo si falla todo
+  const fallbackMapCenter = [18.95, -70.16] // Centro de RD solo para vista inicial mientras llega el primer GPS real
   const hasInitClientCoords = Boolean(professional?.coords?.lat && professional?.coords?.lng)
   const hasInitProCoords = Boolean(professional?.proCoords?.lat && professional?.proCoords?.lng)
-  const cPos = hasInitClientCoords ? [professional.coords.lat, professional.coords.lng] : fallbackClientPos
-  const pPos = hasInitProCoords ? [professional.proCoords.lat, professional.proCoords.lng] : null
+  const initClientPos = hasInitClientCoords ? [professional.coords.lat, professional.coords.lng] : null
+  const initProPos = hasInitProCoords ? [professional.proCoords.lat, professional.proCoords.lng] : null
 
-  const [clientLoc,      setClientLoc]      = useState(cPos)
-  const [hasRealClientLoc, setHasRealClientLoc] = useState(hasInitClientCoords)
-  const [proPos,         setProPos]         = useState(pPos)
-  const [mapCenter,      setMapCenter]      = useState(cPos)
+  const [clientLoc,      setClientLoc]      = useState(initClientPos)
+  const [proPos,         setProPos]         = useState(initProPos)
+  const [mapCenter,      setMapCenter]      = useState(initClientPos || initProPos || fallbackMapCenter)
+  const [orderClientId,  setOrderClientId]  = useState(professional?.clientId || null)
+  const [orderProId,     setOrderProId]     = useState(professional?.proId || null)
+  const [gpsError,       setGpsError]       = useState(null)
+  const [gpsRetryTick,   setGpsRetryTick]   = useState(0)
+
+  // Determinar el rol EXACTO en ESTA orden según el UID autenticado (evita fallas cuando un pro contrata como cliente)
+  const meUid = auth.currentUser?.uid || null
+  const isOrderPro = Boolean(
+    (meUid && orderProId && meUid === orderProId) ||
+    (!orderProId && !orderClientId && userRole === 'pro')
+  )
+  const isOrderClient = Boolean(
+    (meUid && orderClientId && meUid === orderClientId) ||
+    (!isOrderPro && userRole !== 'pro')
+  )
+  const hasRealClientLoc = Boolean(clientLoc && clientLoc[0] && clientLoc[1])
 
   const [eta,            setEta]            = useState(professional?.estimatedTime || 15)
   const [status,         setStatus]         = useState('on_way')
@@ -553,15 +576,16 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
 
   // Sincronizar coordenadas en cuanto estén disponibles en props
   useEffect(() => {
+    if (professional?.clientId) setOrderClientId(professional.clientId)
+    if (professional?.proId) setOrderProId(professional.proId)
     if (professional?.coords?.lat && professional?.coords?.lng) {
       setClientLoc([professional.coords.lat, professional.coords.lng])
-      setHasRealClientLoc(true)
       setMapCenter([professional.coords.lat, professional.coords.lng])
     }
     if (professional?.proCoords?.lat && professional?.proCoords?.lng) {
       setProPos([professional.proCoords.lat, professional.proCoords.lng])
     }
-  }, [professional?.coords?.lat, professional?.coords?.lng, professional?.proCoords?.lat, professional?.proCoords?.lng])
+  }, [professional?.clientId, professional?.proId, professional?.coords?.lat, professional?.coords?.lng, professional?.proCoords?.lat, professional?.proCoords?.lng])
 
   // Audio llegada y notificación
   const arrivingAudioRef    = useRef(null)
@@ -606,10 +630,12 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
         if (d.estimatedTime !== undefined) setEta(d.estimatedTime)
         if (d.paymentStatus !== undefined) setPaymentStatus(d.paymentStatus)
         
+        if (d.clientId) setOrderClientId(d.clientId)
+        if (d.proId) setOrderProId(d.proId)
+
         // Sincronizar coordenadas REALES en tiempo real tanto del cliente como del profesional
         if (d.coords?.lat && d.coords?.lng) {
           setClientLoc([d.coords.lat, d.coords.lng])
-          setHasRealClientLoc(true)
         }
         if (d.proCoords?.lat && d.proCoords?.lng) {
           setProPos([d.proCoords.lat, d.proCoords.lng])
@@ -619,19 +645,23 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
     return () => unsub()
   }, [professional?.id])
 
-  // GPS Real del Cliente: si la orden no tenía coordenadas guardadas (o mientras está activa),
-  // obtiene su ubicación GPS real y la guarda en Firestore para que ambos celulares se vean juntos en tiempo real.
+  // GPS Real del Cliente (basado en UID exacto de la orden, no solo en userRole):
+  // Envía su ubicación GPS real a Firestore en tiempo real.
   useEffect(() => {
-    if (userRole === 'pro' || !professional?.id) return
+    if (!isOrderClient || !professional?.id) return
     if (['done', 'cancelled', 'declined_done'].includes(workStatus)) return
-    if (!navigator.geolocation) return
+    if (!navigator.geolocation) {
+      setGpsError(lang === 'es' ? 'Tu navegador no soporta GPS.' : 'Browser does not support GPS.')
+      return
+    }
 
+    setGpsError(null)
     let lastSaved = 0
     const pushClientCoords = (lat, lng) => {
+      setGpsError(null)
       setClientLoc([lat, lng])
-      setHasRealClientLoc(true)
       const now = Date.now()
-      if (now - lastSaved >= 4000) {
+      if (now - lastSaved >= 3000) {
         lastSaved = now
         updateDoc(doc(db, 'orders', professional.id), {
           coords: { lat, lng, updatedAt: now }
@@ -639,13 +669,19 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
       }
     }
 
-    // Lectura inicial inmediata (con fallback a baja precisión si falla en interiores)
+    const onGeoErr = (err) => {
+      if (err?.code === 1) {
+        setGpsError(lang === 'es' ? 'Permiso de GPS bloqueado. Actívalo para ubicarte en vivo.' : 'GPS permission denied.')
+      }
+    }
+
     navigator.geolocation.getCurrentPosition(
       (pos) => pushClientCoords(pos.coords.latitude, pos.coords.longitude),
-      () => {
+      (err) => {
+        if (err?.code === 1) { onGeoErr(err); return }
         navigator.geolocation.getCurrentPosition(
           (pos) => pushClientCoords(pos.coords.latitude, pos.coords.longitude),
-          () => {},
+          onGeoErr,
           { enableHighAccuracy: false, timeout: 15000, maximumAge: 30000 }
         )
       },
@@ -654,18 +690,18 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
 
     const watcherId = navigator.geolocation.watchPosition(
       (pos) => pushClientCoords(pos.coords.latitude, pos.coords.longitude),
-      () => {},
-      { enableHighAccuracy: true, timeout: 20000, maximumAge: 5000 }
+      onGeoErr,
+      { enableHighAccuracy: true, timeout: 20000, maximumAge: 3000 }
     )
 
     return () => {
       try { navigator.geolocation.clearWatch(watcherId) } catch (_) {}
     }
-  }, [userRole, professional?.id, workStatus])
+  }, [isOrderClient, professional?.id, workStatus, gpsRetryTick, lang])
 
   // Alerta y notificación cuando el profesional está a menos de 30 metros del cliente
   useEffect(() => {
-    if (!isPickup && userRole !== 'pro' && workStatus === 'tracking' && status !== 'arrived' && proPos && hasRealClientLoc) {
+    if (!isPickup && isOrderClient && workStatus === 'tracking' && status !== 'arrived' && proPos && hasRealClientLoc) {
       const distance = getDistanceInMeters(clientLoc, proPos)
       if (distance > 0 && distance <= 30) {
         if (!alertDismissed) {
@@ -696,17 +732,19 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
     } else {
       setShowArrivingAlert(false)
     }
-  }, [clientLoc, proPos, hasRealClientLoc, userRole, workStatus, status, alertDismissed, professional, lang, pro.name])
+  }, [clientLoc, proPos, hasRealClientLoc, isOrderClient, workStatus, status, alertDismissed, professional, lang, pro.name])
 
-  // GPS Tracking Real para el Profesional (Soporta Segundo Plano en Native y Web en tiempo real)
+  // GPS Tracking Real para el Profesional (basado en UID exacto de la orden)
   useEffect(() => {
-    if (userRole !== 'pro' || !professional?.id) return
+    if (!isOrderPro || !professional?.id) return
     if (['done', 'cancelled', 'declined_done', 'retreating'].includes(workStatus)) return
 
+    setGpsError(null)
     let watcherId = null
     let lastSent = 0
 
     const pushProCoords = (latitude, longitude) => {
+      setGpsError(null)
       setProPos([latitude, longitude])
       const now = Date.now()
       if (now - lastSent >= 2500) {
@@ -714,6 +752,12 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
         updateDoc(doc(db, 'orders', professional.id), {
           proCoords: { lat: latitude, lng: longitude, updatedAt: now }
         }).catch(() => {})
+      }
+    }
+
+    const onGeoErr = (err) => {
+      if (err?.code === 1) {
+        setGpsError(lang === 'es' ? 'Permiso de GPS bloqueado. Actívalo para compartir tu ruta.' : 'GPS permission denied.')
       }
     }
 
@@ -738,13 +782,13 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
           console.error("No se pudo iniciar background geolocation", e)
         }
       } else if (navigator.geolocation) {
-        // Lectura inmediata (con fallback si GPS de alta precisión tarda en interiores)
         navigator.geolocation.getCurrentPosition(
           (pos) => pushProCoords(pos.coords.latitude, pos.coords.longitude),
-          () => {
+          (err) => {
+            if (err?.code === 1) { onGeoErr(err); return }
             navigator.geolocation.getCurrentPosition(
               (pos) => pushProCoords(pos.coords.latitude, pos.coords.longitude),
-              () => {},
+              onGeoErr,
               { enableHighAccuracy: false, timeout: 15000, maximumAge: 30000 }
             )
           },
@@ -753,9 +797,11 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
 
         watcherId = navigator.geolocation.watchPosition(
           (pos) => pushProCoords(pos.coords.latitude, pos.coords.longitude),
-          (err) => console.warn("GPS Watch:", err?.message || err),
+          onGeoErr,
           { enableHighAccuracy: true, timeout: 20000, maximumAge: 3000 }
         )
+      } else {
+        setGpsError(lang === 'es' ? 'Tu navegador no soporta GPS.' : 'Browser does not support GPS.')
       }
     }
 
@@ -770,20 +816,21 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
         }
       }
     }
-  }, [userRole, professional?.id, workStatus])
+  }, [isOrderPro, professional?.id, workStatus, gpsRetryTick, lang])
 
   useEffect(() => {
     if (workStatus !== 'retreating') return
     
     // Generar ruta de retirada dinámica basada en la ubicación del cliente
     // Para no teletransportarse a Santo Domingo si están en otra ciudad
+    const baseLoc = clientLoc || proPos || [18.95, -70.16]
     const dynamicRetreatWaypoints = [
-      clientLoc,
-      [clientLoc[0] + 0.0015, clientLoc[1] + 0.003],
-      [clientLoc[0] + 0.0045, clientLoc[1] + 0.007],
-      [clientLoc[0] + 0.0085, clientLoc[1] + 0.012],
-      [clientLoc[0] + 0.0135, clientLoc[1] + 0.019],
-      [clientLoc[0] + 0.0200, clientLoc[1] + 0.028],
+      baseLoc,
+      [baseLoc[0] + 0.0015, baseLoc[1] + 0.003],
+      [baseLoc[0] + 0.0045, baseLoc[1] + 0.007],
+      [baseLoc[0] + 0.0085, baseLoc[1] + 0.012],
+      [baseLoc[0] + 0.0135, baseLoc[1] + 0.019],
+      [baseLoc[0] + 0.0200, baseLoc[1] + 0.028],
     ]
 
     let idx = 0
@@ -950,21 +997,23 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
             updateWhenIdle={false}
             attribution='&copy; OpenStreetMap'
           />
-          <Marker position={clientLoc} icon={clientIcon}>
-            <Popup>{lang==='es'?'Tu ubicación de entrega':'Your delivery location'}</Popup>
-          </Marker>
+          {hasRealClientLoc && (
+            <Marker position={clientLoc} icon={clientIcon}>
+              <Popup>{lang==='es'?'Tu ubicación de entrega':'Your delivery location'}</Popup>
+            </Marker>
+          )}
           {vanVisible && riderOnTheWay && proPos && (
             <SmoothMarker 
               targetPos={proPos} 
               icon={isDelivery ? motoIcon : (workStatus==='working'?workerIcon:vanIcon)} 
               visible={vanVisible} 
               isVan={!isDelivery && workStatus!=='working'} 
-              faceTarget={workStatus==='retreating' ? null : clientLoc}
+              faceTarget={workStatus==='retreating' ? null : (hasRealClientLoc ? clientLoc : null)}
             >
               <Popup>{pro.name}</Popup>
             </SmoothMarker>
           )}
-          {workStatus === 'tracking' && riderOnTheWay && proPos && (
+          {workStatus === 'tracking' && riderOnTheWay && proPos && hasRealClientLoc && (
             <>
               {/* Resplandor suave de la ruta para destacar avenidas */}
               <Polyline 
@@ -986,31 +1035,55 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
             </>
           )}
         </MapContainer>
-        {/* Indicador en vivo de distancia real o sincronización GPS */}
+        {/* Indicador en vivo de distancia real o botón para activar GPS si falta permiso */}
         {!isPickup && (
           <div style={{
             position: 'absolute',
             bottom: 12,
             left: 12,
+            right: 12,
             zIndex: 1000,
-            background: 'rgba(15, 23, 42, 0.88)',
-            color: '#FFFFFF',
-            padding: '6px 12px',
-            borderRadius: 999,
-            fontSize: 11.5,
-            fontWeight: 800,
-            boxShadow: '0 4px 12px rgba(0,0,0,0.25)',
-            display: 'inline-flex',
+            display: 'flex',
             alignItems: 'center',
-            gap: 6,
+            gap: 8,
+            flexWrap: 'wrap',
+            pointerEvents: 'none',
           }}>
-            {proPos && hasRealClientLoc ? (() => {
-              const dMeters = Math.round(getDistanceInMeters(clientLoc, proPos))
-              const distLabel = dMeters < 1000 ? `${dMeters} m` : `${(dMeters / 1000).toFixed(2)} km`
-              return <><span>📡</span><span>{lang === 'es' ? `Distancia real: ${distLabel}` : `Live distance: ${distLabel}`}</span></>
-            })() : (
-              <><span>📡</span><span>{lang === 'es' ? 'Sincronizando GPS en tiempo real...' : 'Syncing live GPS...'}</span></>
-            )}
+            <div style={{
+              background: gpsError ? 'rgba(185, 28, 28, 0.94)' : 'rgba(15, 23, 42, 0.9)',
+              color: '#FFFFFF',
+              padding: '7px 13px',
+              borderRadius: 999,
+              fontSize: 11.5,
+              fontWeight: 800,
+              boxShadow: '0 4px 12px rgba(0,0,0,0.28)',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              pointerEvents: 'auto',
+            }}>
+              {gpsError ? (
+                <>
+                  <span>⚠️</span>
+                  <span>{gpsError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setGpsRetryTick(t => t + 1)}
+                    style={{ background: '#fff', color: '#B91C1C', border: 'none', borderRadius: 999, padding: '2px 8px', fontSize: 11, fontWeight: 900, cursor: 'pointer' }}
+                  >
+                    {lang === 'es' ? 'Reintentar' : 'Retry'}
+                  </button>
+                </>
+              ) : proPos && hasRealClientLoc ? (() => {
+                const dMeters = Math.round(getDistanceInMeters(clientLoc, proPos))
+                const distLabel = dMeters < 1000 ? `${dMeters} m` : `${(dMeters / 1000).toFixed(2)} km`
+                return <><span>📡</span><span>{lang === 'es' ? `GPS en vivo · Distancia: ${distLabel}` : `Live GPS · Distance: ${distLabel}`}</span></>
+              })() : !hasRealClientLoc ? (
+                <><span>📡</span><span>{lang === 'es' ? 'Esperando GPS real del cliente...' : 'Waiting for client live GPS...'}</span></>
+              ) : (
+                <><span>📡</span><span>{lang === 'es' ? 'Esperando GPS real del profesional...' : 'Waiting for pro live GPS...'}</span></>
+              )}
+            </div>
           </div>
         )}
         {/* ETA solo se muestra en la tarjeta de estado (no duplicado sobre el mapa) */}
