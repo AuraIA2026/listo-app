@@ -9,6 +9,7 @@ import StoryAvatar from '../components/StoryAvatar'
 import { useStories } from '../hooks/useStories'
 import ExoticWorkPortfolio from '../components/ExoticWorkPortfolio'
 import PhotoNoticeModal from '../components/PhotoNoticeModal'
+import { subscribeActiveContract } from '../utils/activeContractGuard'
 import './ProfessionalProfilePage.css'
 
 const txt = {
@@ -428,6 +429,19 @@ export default function ProfessionalProfilePage({ lang = 'es', navigate, profess
   const avatarColors = ['#F26000','#C24D00','#FF8533','#7A3000','#FFB380']
   const proColor = avatarColors[displayPro.id % avatarColors.length] || '#F26000'
 
+  // Solo mostrar el botón de chat si existe un contrato ACTIVO aceptado con este profesional
+  useEffect(() => {
+    const proUid = displayPro.uid || displayPro.id
+    if (!userData?.uid || !proUid || isOwnProfile) {
+      setHasHiredPro(false)
+      return
+    }
+    const unsub = subscribeActiveContract(userData.uid, proUid, (state) => {
+      setHasHiredPro(Boolean(state.hasActiveContract))
+    })
+    return () => unsub()
+  }, [userData?.uid, displayPro.uid, displayPro.id, isOwnProfile])
+
   useEffect(() => {
     const fetchData = async () => {
       try {
@@ -441,9 +455,6 @@ export default function ProfessionalProfilePage({ lang = 'es', navigate, profess
         let photoIdCounter = 1
         snapshot.forEach(doc => {
           const d = doc.data()
-          if (userData?.uid && d.clientId === userData.uid) {
-            setHasHiredPro(true)
-          }
           if (d.rated === true || typeof d.ratingScore === 'number') {
             fetchedReviews.push({
               id: doc.id,

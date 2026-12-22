@@ -15,6 +15,8 @@ import CallModal from '../components/CallModal'
 import FloatingChat from '../components/FloatingChat'
 import ImprevistoModal from '../components/ImprevistoModal'
 import { getGoogleCalendarUrl, downloadIcsFile } from '../utils/calendarUtils'
+import { isOrderActiveForCommunication } from '../utils/activeContractGuard'
+import { startInAppCall } from '../utils/callBus'
 
 delete L.Icon.Default.prototype._getIconUrl
 L.Icon.Default.mergeOptions({
@@ -491,7 +493,7 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
       ? (professional?.storeName ? `🛵 Delivery Pedidos Listo (${professional.storeName})` : '🛵 Repartidor Pedidos Listo') 
       : targetCat,
     rating:   professional?.rating   || 5.0,
-    phone:    professional?.phone    || professional?.clientPhone || professional?.proPhone || null,
+    photoURL: userRole === 'pro' ? (professional?.clientPhotoURL || null) : (professional?.proPhotoURL || professional?.photoURL || null),
     uid:      userRole === 'pro' ? (professional?.clientId || professional?.otherUid) : (professional?.proId || professional?.otherUid || professional?.uid),
   }
 
@@ -731,9 +733,18 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
 
   const handleDecline = () => {
     stopArrivingSound()
+    if (professional?.id) {
+      updateDoc(doc(db, 'orders', professional.id), { status: 'cancelled' }).catch(() => {})
+    }
     setWorkStatus('retreating')
     setProPos(RETREAT_WAYPOINTS[0])
   }
+
+  const canCommunicate = Boolean(
+    pro.uid &&
+    !['done', 'declined_done', 'retreating'].includes(workStatus) &&
+    isOrderActiveForCommunication({ ...professional, status: orderStatus })
+  )
 
   const statusInfo = {
     on_way:   { label: userRole==='pro' ? (lang==='es'?'En ruta':'En route') : (lang==='es'?'En camino':'On the way'),   color:'#F26000', icon:'🚐' },
@@ -1046,8 +1057,38 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
                 >
                   🛡️
                 </button>
-                <button className="track-action-btn call" onClick={() => setShowChat(true)} style={{ opacity: pro.phone ? 1 : 0.4 }}>📞</button>
-                <button className="track-action-btn chat" onClick={() => setShowChat(true)}>💬</button>
+                {canCommunicate && (
+                  <>
+                    <button
+                      className="track-action-btn call"
+                      title={lang === 'es' ? 'Llamada de voz en la app' : 'In-app voice call'}
+                      onClick={() => startInAppCall({
+                        targetUid: pro.uid,
+                        targetName: pro.name,
+                        targetPhoto: pro.photoURL,
+                        callType: 'audio',
+                        orderId: professional?.id || null,
+                      })}
+                    >📞</button>
+                    <button
+                      className="track-action-btn"
+                      title={lang === 'es' ? 'Videollamada en la app' : 'In-app video call'}
+                      style={{ background: '#EFF6FF', color: '#2563EB', border: '1px solid #BFDBFE' }}
+                      onClick={() => startInAppCall({
+                        targetUid: pro.uid,
+                        targetName: pro.name,
+                        targetPhoto: pro.photoURL,
+                        callType: 'video',
+                        orderId: professional?.id || null,
+                      })}
+                    >📹</button>
+                    <button
+                      className="track-action-btn chat"
+                      title={lang === 'es' ? 'Chat y notas de voz' : 'Chat & voice notes'}
+                      onClick={() => setShowChat(true)}
+                    >💬</button>
+                  </>
+                )}
               </div>
             </div>
 
@@ -1160,14 +1201,15 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
         )}
       </div>
 
-      {showChat && (
-        <FloatingChat 
-          otherUid={pro.uid} 
-          otherName={pro.name} 
-          otherColor={pro.color} 
-          otherPhone={pro.phone} 
-          lang={lang} 
-          onClose={() => setShowChat(false)} 
+      {showChat && canCommunicate && (
+        <FloatingChat
+          otherUid={pro.uid}
+          otherName={pro.name}
+          otherColor={pro.color}
+          otherPhoto={pro.photoURL}
+          orderId={professional?.id || null}
+          lang={lang}
+          onClose={() => setShowChat(false)}
           zIndex={5000}
         />
       )}

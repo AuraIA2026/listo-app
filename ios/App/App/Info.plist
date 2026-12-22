@@ -50,7 +50,9 @@
 
 	<!-- Permisos de Privacidad obligatorios para la App Store -->
 	<key>NSCameraUsageDescription</key>
-	<string>Esta aplicación requiere acceso a la cámara para la verificación biométrica de identidad por reconocimiento facial y para permitirte tomar fotos de perfil.</string>
+	<string>Esta aplicación requiere acceso a la cámara para la verificación de identidad, videollamadas durante contratos activos y fotos de perfil.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Esta aplicación requiere acceso al micrófono para enviar notas de voz y realizar llamadas o videollamadas dentro de la app durante un contrato activo.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Esta aplicación requiere acceso a tu ubicación cuando está activa para conectar clientes con profesionales cercanos y mostrar el mapa en tiempo real.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>

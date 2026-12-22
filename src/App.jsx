@@ -39,6 +39,7 @@ const LandingPage = lazy(() => import('./pages/LandingPage'))
 const ShopPage = lazy(() => import('./pages/ShopPage'))
 import PwaInstallBanner from './components/PwaInstallBanner'
 import NotificationPermissionBanner from './components/NotificationPermissionBanner'
+import InAppCallManager from './components/InAppCallManager'
 import { sendBrowserNotification, playNotificationChime } from './utils/notifications'
 import logoBlanco from './assets/logo-blanco.png'
 import './App.css'
@@ -1221,6 +1222,8 @@ export default function App() {
         />
       )}
 
+
+      {authUser && <InAppCallManager userData={userData} lang={lang} />}
 
     </div>
   )

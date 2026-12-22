@@ -732,7 +732,9 @@ exports.enviarNotificacionChatPush = functions.firestore
       const senderName = senderDoc.exists ? (senderDoc.data().name || "Pedidos Listo") : "Pedidos Listo";
       const senderPhoto = senderDoc.exists ? (senderDoc.data().photoURL || "") : "";
       const appLogoUrl = "https://listopatron.vercel.app/logo-mamey.png";
-      const msgText = msgData.text || "📎 Te ha enviado un mensaje";
+      const msgText = msgData.type === "audio"
+        ? "🎤 Nota de voz"
+        : (msgData.text || "📎 Te ha enviado un mensaje");
 
       const payload = {
         token: fcmToken,
@@ -797,6 +799,67 @@ exports.enviarNotificacionChatPush = functions.firestore
       return { success: true, response };
     } catch (error) {
       console.error("❌ Error enviando Push de chat:", error);
+      return null;
+    }
+  });
+
+/* ═══════════════════════════════════════════════════════════
+   FUNCIÓN 6c: enviarNotificacionLlamadaPush
+   Envía una notificación push de alta prioridad cuando alguien
+   inicia una llamada de voz o videollamada interna (calls).
+═══════════════════════════════════════════════════════════ */
+exports.enviarNotificacionLlamadaPush = functions.firestore
+  .document("calls/{callId}")
+  .onCreate(async (snap, context) => {
+    try {
+      const callData = snap.data();
+      const calleeId = callData.calleeId;
+      const callerName = callData.callerName || "Listo Patrón";
+      const isVideo = callData.type === "video";
+      if (!calleeId || callData.status !== "ringing") return null;
+
+      const recipientDoc = await db.collection("users").doc(calleeId).get();
+      if (!recipientDoc.exists) return null;
+      const fcmToken = recipientDoc.data().fcmToken;
+      if (!fcmToken) return null;
+
+      const title = isVideo ? `📹 Videollamada de ${callerName}` : `📞 Llamada de ${callerName}`;
+      const body = isVideo
+        ? "Toca para contestar la videollamada en Listo Patrón."
+        : "Toca para contestar la llamada de voz en Listo Patrón.";
+      const appLogoUrl = "https://listopatron.vercel.app/logo-mamey.png";
+
+      await admin.messaging().send({
+        token: fcmToken,
+        notification: { title, body, imageUrl: appLogoUrl },
+        data: {
+          type: isVideo ? "incoming_video_call" : "incoming_voice_call",
+          callId: context.params.callId,
+          callerId: callData.callerId || "",
+          title,
+          body,
+        },
+        android: {
+          priority: "high",
+          notification: {
+            sound: "default",
+            channelId: "listo_notifications",
+            icon: "ic_notification",
+            color: "#F26000",
+            priority: "max",
+            visibility: "public",
+            defaultVibrateTimings: true,
+          },
+        },
+        apns: {
+          payload: {
+            aps: { sound: "default", contentAvailable: true, mutableContent: 1 },
+          },
+        },
+      });
+      return { success: true };
+    } catch (error) {
+      console.error("❌ Error enviando Push de llamada:", error);
       return null;
     }
   });

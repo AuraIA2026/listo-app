@@ -10,6 +10,8 @@ import ReciboDigitalModal from '../components/ReciboDigitalModal'
 import MantenimientoPreventivoModal from '../components/MantenimientoPreventivoModal'
 import { BUSINESS_TYPES } from '../data/businessTypes'
 import { playNotificationChime } from '../utils/notifications'
+import { isOrderActiveForCommunication } from '../utils/activeContractGuard'
+import { startInAppCall } from '../utils/callBus'
 
 const txt = {
   es: {
@@ -1010,7 +1012,18 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
     setVerifyingOrder(null)
   }
 
-  const openChat = (o) => setChatTarget({ uid:o.otherUid, name:o.pro, color:avatarColors[0], phone:o.otherPhone })
+  const openChat = (o) => setChatTarget({ uid: o.otherUid, name: o.pro, color: avatarColors[0], photoURL: o.photoURL || null, orderId: o.id })
+
+  const startOrderCall = (o, callType) => {
+    if (!o?.otherUid || !isOrderActiveForCommunication(o)) return
+    startInAppCall({
+      targetUid: o.otherUid,
+      targetName: o.pro,
+      targetPhoto: o.photoURL || null,
+      callType,
+      orderId: o.id,
+    })
+  }
 
   const allOrders     = [...orders, ...history]
   const pendingReview = allOrders.filter(o => o.status==='done' && !o.rated && RATEABLE_PAYS.includes(o.paymentStatus))
@@ -1157,10 +1170,18 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
       {!['done', 'cancelled', 'working'].includes(o.status) && userRole!=='pro' && (
         <button className="oc-btn cancel-outline" onClick={()=>setCancelTarget(o)} style={{ width:'100%', marginTop: 4 }}>{lang==='es'?'Cancelar Pedido':'Cancel Order'}</button>
       )}
-      {['accepted','onway','arrived','trato','working'].includes(o.status) && o.otherUid && (
-        <button className="oc-btn track" style={{ background:'#FFF3EC', color:'#F26000', border:'1px solid #FFD4B0' }} onClick={()=>openChat(o)}>
-          💬 {lang==='es'?'Abrir chat':'Open chat'}
-        </button>
+      {isOrderActiveForCommunication(o) && o.otherUid && (
+        <div style={{ display: 'flex', gap: 6, width: '100%' }}>
+          <button className="oc-btn track" style={{ flex: 1.2, background: '#FFF3EC', color: '#F26000', border: '1px solid #FFD4B0', padding: '10px 8px', fontSize: 12.5 }} onClick={() => openChat(o)}>
+            💬 {lang === 'es' ? 'Chat / Audio' : 'Chat / Audio'}
+          </button>
+          <button className="oc-btn track" style={{ flex: 1, background: '#ECFDF5', color: '#059669', border: '1px solid #A7F3D0', padding: '10px 8px', fontSize: 12.5 }} onClick={() => startOrderCall(o, 'audio')}>
+            📞 {lang === 'es' ? 'Llamar' : 'Call'}
+          </button>
+          <button className="oc-btn track" style={{ flex: 1, background: '#EFF6FF', color: '#2563EB', border: '1px solid #BFDBFE', padding: '10px 8px', fontSize: 12.5 }} onClick={() => startOrderCall(o, 'video')}>
+            📹 {lang === 'es' ? 'Video' : 'Video'}
+          </button>
+        </div>
       )}
       {o.paymentStatus==='verifying' && userRole==='pro' && (
         <button className="oc-btn trato" onClick={()=>setVerifyingOrder(o)} style={{ background:'#ECFDF5', color:'#10B981', borderColor:'#A7F3D0', fontWeight:'bold' }}>👁️ Ver Recibo (Pago)</button>
@@ -1491,7 +1512,15 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
         </div>
       )}
       {chatTarget && chatTarget.uid && (
-        <FloatingChat otherUid={chatTarget.uid} otherName={chatTarget.name} otherColor={chatTarget.color} otherPhone={chatTarget.phone} lang={lang} onClose={()=>setChatTarget(null)} />
+        <FloatingChat
+          otherUid={chatTarget.uid}
+          otherName={chatTarget.name}
+          otherColor={chatTarget.color}
+          otherPhoto={chatTarget.photoURL}
+          orderId={chatTarget.orderId}
+          lang={lang}
+          onClose={() => setChatTarget(null)}
+        />
       )}
       {reciboModalOrder && (
         <ReciboDigitalModal

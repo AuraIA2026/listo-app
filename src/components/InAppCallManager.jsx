@@ -1,0 +1,1085 @@
+import React, { useState, useEffect, useRef, useCallback } from 'react'
+import {
+  collection, doc, setDoc, updateDoc, addDoc, onSnapshot,
+  query, where, serverTimestamp, getDoc
+} from 'firebase/firestore'
+import { auth, db } from '../firebase'
+import { checkActiveContract, subscribeActiveContract } from '../utils/activeContractGuard'
+
+const ICE_SERVERS = {
+  iceServers: [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' },
+    { urls: 'stun:stun3.l.google.com:19302' },
+  ],
+  iceCandidatePoolSize: 10,
+}
+
+const getChatId = (uid1, uid2) => (uid1 < uid2 ? `${uid1}_${uid2}` : `${uid2}_${uid1}`)
+
+function formatCallTimer(sec) {
+  const s = Math.max(0, Math.floor(sec || 0))
+  const m = Math.floor(s / 60)
+  const r = s % 60
+  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`
+}
+
+// Generador ligero de tono de llamada (Web Audio API) sin depender de archivos externos
+function createRingtonePlayer() {
+  let ctx = null
+  let timer = null
+  let stopped = false
+
+  const playBurst = () => {
+    if (stopped) return
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext
+      if (!AudioCtx) return
+      if (!ctx) ctx = new AudioCtx()
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {})
+
+      const now = ctx.currentTime
+      const osc1 = ctx.createOscillator()
+      const osc2 = ctx.createOscillator()
+      const gain = ctx.createGain()
+
+      osc1.type = 'sine'
+      osc2.type = 'sine'
+      osc1.frequency.setValueAtTime(440, now)
+      osc2.frequency.setValueAtTime(480, now)
+
+      gain.gain.setValueAtTime(0.001, now)
+      gain.gain.exponentialRampToValueAtTime(0.12, now + 0.06)
+      gain.gain.setValueAtTime(0.12, now + 0.85)
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 1.0)
+
+      osc1.connect(gain)
+      osc2.connect(gain)
+      gain.connect(ctx.destination)
+
+      osc1.start(now)
+      osc2.start(now)
+      osc1.stop(now + 1.05)
+      osc2.stop(now + 1.05)
+
+      try { if (navigator.vibrate) navigator.vibrate([350, 200, 350]) } catch (_) {}
+    } catch (_) {}
+  }
+
+  return {
+    start() {
+      stopped = false
+      playBurst()
+      timer = setInterval(playBurst, 2200)
+    },
+    stop() {
+      stopped = true
+      if (timer) { clearInterval(timer); timer = null }
+      try { if (navigator.vibrate) navigator.vibrate(0) } catch (_) {}
+      if (ctx) {
+        try { ctx.close() } catch (_) {}
+        ctx = null
+      }
+    },
+  }
+}
+
+export default function InAppCallManager({ userData, lang = 'es' }) {
+  const me = auth.currentUser
+  const [callState, setCallState] = useState(null)
+  // callState shape:
+  // {
+  //   callId, role: 'caller' | 'callee', callType: 'audio' | 'video',
+  //   status: 'ringing' | 'connecting' | 'connected',
+  //   remoteUid, remoteName, remotePhoto, orderId, bypassContractCheck
+  // }
+  const [elapsed, setElapsed] = useState(0)
+  const [muted, setMuted] = useState(false)
+  const [camOff, setCamOff] = useState(false)
+  const [facingMode, setFacingMode] = useState('user')
+  const [toast, setToast] = useState(null)
+
+  const pcRef = useRef(null)
+  const localStreamRef = useRef(null)
+  const remoteStreamRef = useRef(null)
+  const localVideoRef = useRef(null)
+  const remoteVideoRef = useRef(null)
+  const remoteAudioRef = useRef(null)
+
+  const unsubCallDocRef = useRef(null)
+  const unsubCandidatesRef = useRef(null)
+  const unsubContractRef = useRef(null)
+  const ringTimeoutRef = useRef(null)
+  const callTimerRef = useRef(null)
+  const ringtoneRef = useRef(null)
+  const pendingIceRef = useRef([])
+  const activeCallRef = useRef(null)
+  const elapsedRef = useRef(0)
+  const handledIncomingIdsRef = useRef(new Set())
+
+  const showToast = useCallback((msg) => {
+    setToast(msg)
+    setTimeout(() => setToast(prev => (prev === msg ? null : prev)), 4200)
+  }, [])
+
+  const stopRingtone = useCallback(() => {
+    if (ringtoneRef.current) {
+      ringtoneRef.current.stop()
+      ringtoneRef.current = null
+    }
+  }, [])
+
+  const attachMediaElements = useCallback(() => {
+    if (localVideoRef.current && localStreamRef.current) {
+      localVideoRef.current.srcObject = localStreamRef.current
+    }
+    if (remoteVideoRef.current && remoteStreamRef.current) {
+      remoteVideoRef.current.srcObject = remoteStreamRef.current
+    }
+    if (remoteAudioRef.current && remoteStreamRef.current) {
+      remoteAudioRef.current.srcObject = remoteStreamRef.current
+      remoteAudioRef.current.play().catch(() => {})
+    }
+  }, [])
+
+  useEffect(() => {
+    attachMediaElements()
+  }, [callState?.status, callState?.callType, camOff, attachMediaElements])
+
+  const logCallInChat = useCallback(async (info, finalStatus, durationSec) => {
+    if (!me || !info?.remoteUid || info.role !== 'caller') return
+    try {
+      const chatId = getChatId(me.uid, info.remoteUid)
+      const chatRef = doc(db, 'chats', chatId)
+      const chatSnap = await getDoc(chatRef)
+      if (!chatSnap.exists()) return
+
+      const isVideo = info.callType === 'video'
+      const icon = isVideo ? '📹' : '📞'
+      const label = isVideo
+        ? (lang === 'es' ? 'Videollamada' : 'Video call')
+        : (lang === 'es' ? 'Llamada de voz' : 'Voice call')
+
+      let text = `${icon} ${label}`
+      if (finalStatus === 'completed' && durationSec > 0) {
+        text = `${icon} ${label} · ${formatCallTimer(durationSec)}`
+      } else if (finalStatus === 'missed') {
+        text = `${icon} ${lang === 'es' ? `${label} sin respuesta` : `Missed ${label.toLowerCase()}`}`
+      } else if (finalStatus === 'rejected') {
+        text = `${icon} ${lang === 'es' ? `${label} rechazada` : `Declined ${label.toLowerCase()}`}`
+      }
+
+      await addDoc(collection(db, 'chats', chatId, 'messages'), {
+        type: 'call_log',
+        callType: info.callType,
+        callStatus: finalStatus,
+        durationSec: durationSec || 0,
+        text,
+        senderId: me.uid,
+        senderName: userData?.name || me.displayName || 'Usuario',
+        createdAt: serverTimestamp(),
+        status: 'sent',
+      }).catch(() => {})
+
+      await updateDoc(chatRef, {
+        lastMsg: text,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {})
+    } catch (_) {}
+  }, [me, userData?.name, lang])
+
+  const cleanupCall = useCallback((notice = null) => {
+    stopRingtone()
+    if (ringTimeoutRef.current) { clearTimeout(ringTimeoutRef.current); ringTimeoutRef.current = null }
+    if (callTimerRef.current) { clearInterval(callTimerRef.current); callTimerRef.current = null }
+    if (unsubCallDocRef.current) { unsubCallDocRef.current(); unsubCallDocRef.current = null }
+    if (unsubCandidatesRef.current) { unsubCandidatesRef.current(); unsubCandidatesRef.current = null }
+    if (unsubContractRef.current) { unsubContractRef.current(); unsubContractRef.current = null }
+
+    if (pcRef.current) {
+      try { pcRef.current.close() } catch (_) {}
+      pcRef.current = null
+    }
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach(t => t.stop())
+      localStreamRef.current = null
+    }
+    if (remoteStreamRef.current) {
+      remoteStreamRef.current.getTracks().forEach(t => t.stop())
+      remoteStreamRef.current = null
+    }
+    pendingIceRef.current = []
+    activeCallRef.current = null
+    elapsedRef.current = 0
+    setElapsed(0)
+    setMuted(false)
+    setCamOff(false)
+    setFacingMode('user')
+    setCallState(null)
+    if (notice) showToast(notice)
+  }, [stopRingtone, showToast])
+
+  const endActiveCall = useCallback(async (reason = 'ended', notice = null) => {
+    const info = activeCallRef.current
+    const dur = elapsedRef.current
+    if (!info) {
+      cleanupCall(notice)
+      return
+    }
+    const callId = info.callId
+    activeCallRef.current = null
+
+    try {
+      await updateDoc(doc(db, 'calls', callId), {
+        status: reason === 'missed' ? 'missed' : reason === 'rejected' ? 'rejected' : 'ended',
+        endReason: reason,
+        endedAt: serverTimestamp(),
+      })
+    } catch (_) {}
+
+    const logStatus = reason === 'missed'
+      ? 'missed'
+      : reason === 'rejected'
+        ? 'rejected'
+        : dur > 0 ? 'completed' : 'missed'
+    logCallInChat(info, logStatus, dur)
+    cleanupCall(notice)
+  }, [cleanupCall, logCallInChat])
+
+  // Suscripción en vivo al contrato activo durante una llamada:
+  // En cuanto el profesional presione "Trabajo Finalizado" (status = 'done'),
+  // la llamada se desconecta automáticamente.
+  const watchContractDuringCall = useCallback((remoteUid, bypass = false) => {
+    if (bypass || !me?.uid || !remoteUid) return
+    if (unsubContractRef.current) { unsubContractRef.current(); unsubContractRef.current = null }
+    let sawInitial = false
+    unsubContractRef.current = subscribeActiveContract(me.uid, remoteUid, (res) => {
+      if (res.loading) return
+      if (!res.hasActiveContract) {
+        if (activeCallRef.current) {
+          endActiveCall(
+            'work_done',
+            lang === 'es'
+              ? '🔒 Trabajo finalizado: la llamada se desactivó hasta un próximo contrato.'
+              : '🔒 Job finished: call ended until a new contract is active.'
+          )
+        }
+      }
+      sawInitial = true
+    })
+    void sawInitial
+  }, [me?.uid, endActiveCall, lang])
+
+  const drainPendingIce = async (pc) => {
+    const list = [...pendingIceRef.current]
+    pendingIceRef.current = []
+    for (const cand of list) {
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(cand))
+      } catch (_) {}
+    }
+  }
+
+  const startCallTimer = () => {
+    if (callTimerRef.current) clearInterval(callTimerRef.current)
+    elapsedRef.current = 0
+    setElapsed(0)
+    callTimerRef.current = setInterval(() => {
+      elapsedRef.current += 1
+      setElapsed(elapsedRef.current)
+    }, 1000)
+  }
+
+  // ── INICIAR LLAMADA SALIENTE ─────────────────────────────────────────────
+  const initiateOutgoingCall = useCallback(async ({
+    targetUid,
+    targetName,
+    targetPhoto,
+    callType = 'audio',
+    orderId = null,
+    bypassContractCheck = false,
+  }) => {
+    if (!me) return
+    if (activeCallRef.current) {
+      showToast(lang === 'es' ? 'Ya tienes una llamada en curso.' : 'You already have an active call.')
+      return
+    }
+    if (targetUid === me.uid) return
+
+    // 1. Verificar contrato activo obligatorio
+    let resolvedOrderId = orderId
+    if (!bypassContractCheck) {
+      try {
+        const contract = await checkActiveContract(me.uid, targetUid)
+        if (!contract.hasActiveContract) {
+          showToast(
+            lang === 'es'
+              ? '🔒 Solo puedes llamar o hacer videollamada mientras exista un pedido aceptado y en curso.'
+              : '🔒 Calls and video calls are only available while an accepted order is active.'
+          )
+          return
+        }
+        resolvedOrderId = contract.activeOrder?.id || orderId
+      } catch (err) {
+        console.error('Error verificando contrato para llamada:', err)
+        showToast(lang === 'es' ? 'No se pudo verificar el contrato activo.' : 'Could not verify active contract.')
+        return
+      }
+    }
+
+    // 2. Pedir permisos de micrófono (y cámara si es videollamada)
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showToast(lang === 'es' ? 'Tu dispositivo no soporta llamadas en la app.' : 'In-app calling is not supported on this device.')
+      return
+    }
+
+    let localStream
+    try {
+      localStream = await navigator.mediaDevices.getUserMedia({
+        audio: true,
+        video: callType === 'video' ? { facingMode: 'user', width: { ideal: 720 }, height: { ideal: 1280 } } : false,
+      })
+    } catch (err) {
+      console.error('Error accediendo a micrófono/cámara:', err)
+      showToast(
+        callType === 'video'
+          ? (lang === 'es' ? 'Permite el acceso a la cámara y micrófono para la videollamada.' : 'Allow camera & mic access for video call.')
+          : (lang === 'es' ? 'Permite el acceso al micrófono para realizar la llamada.' : 'Allow microphone access to place the call.')
+      )
+      return
+    }
+
+    try {
+      const pc = new RTCPeerConnection(ICE_SERVERS)
+      const remoteStream = new MediaStream()
+
+      localStreamRef.current = localStream
+      remoteStreamRef.current = remoteStream
+      pcRef.current = pc
+      pendingIceRef.current = []
+
+      localStream.getTracks().forEach(track => pc.addTrack(track, localStream))
+
+      pc.ontrack = (event) => {
+        event.streams[0]?.getTracks().forEach(track => remoteStream.addTrack(track))
+        attachMediaElements()
+      }
+
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+          if (activeCallRef.current) {
+            endActiveCall('ended', lang === 'es' ? 'La llamada se desconectó.' : 'Call disconnected.')
+          }
+        }
+      }
+
+      const callRef = doc(collection(db, 'calls'))
+      const callId = callRef.id
+      handledIncomingIdsRef.current.add(callId)
+
+      const info = {
+        callId,
+        role: 'caller',
+        callType,
+        status: 'ringing',
+        remoteUid: targetUid,
+        remoteName: targetName || 'Profesional',
+        remotePhoto: targetPhoto || null,
+        orderId: resolvedOrderId,
+        bypassContractCheck,
+      }
+      activeCallRef.current = info
+      setCallState(info)
+      attachMediaElements()
+
+      const callerCandidatesCol = collection(db, 'calls', callId, 'callerCandidates')
+      pc.onicecandidate = (event) => {
+        if (event.candidate) {
+          addDoc(callerCandidatesCol, event.candidate.toJSON()).catch(() => {})
+        }
+      }
+
+      const offer = await pc.createOffer()
+      await pc.setLocalDescription(offer)
+
+      await setDoc(callRef, {
+        callerId: me.uid,
+        callerName: userData?.name || me.displayName || 'Usuario',
+        callerPhoto: userData?.photoURL || userData?.profilePic || null,
+        calleeId: targetUid,
+        calleeName: targetName || 'Profesional',
+        calleePhoto: targetPhoto || null,
+        type: callType,
+        orderId: resolvedOrderId || null,
+        status: 'ringing',
+        offer: { type: offer.type, sdp: offer.sdp },
+        createdAt: serverTimestamp(),
+        createdAtMs: Date.now(),
+      })
+
+      // Vigilar si el trabajo finaliza durante la llamada
+      watchContractDuringCall(targetUid, bypassContractCheck)
+
+      // Tono de espera suave
+      ringtoneRef.current = createRingtonePlayer()
+      ringtoneRef.current.start()
+
+      // Timeout de 45s si nadie contesta
+      ringTimeoutRef.current = setTimeout(() => {
+        if (activeCallRef.current?.callId === callId && activeCallRef.current?.status === 'ringing') {
+          endActiveCall(
+            'missed',
+            lang === 'es' ? `${targetName || 'El usuario'} no contestó la llamada.` : 'No answer.'
+          )
+        }
+      }, 45000)
+
+      // Escuchar respuesta del destinatario
+      let answerApplied = false
+      unsubCallDocRef.current = onSnapshot(callRef, async (snap) => {
+        const d = snap.data()
+        if (!d || !activeCallRef.current || activeCallRef.current.callId !== callId) return
+
+        if (d.answer && !answerApplied && pcRef.current) {
+          answerApplied = true
+          stopRingtone()
+          if (ringTimeoutRef.current) { clearTimeout(ringTimeoutRef.current); ringTimeoutRef.current = null }
+          try {
+            await pcRef.current.setRemoteDescription(new RTCSessionDescription(d.answer))
+            await drainPendingIce(pcRef.current)
+            activeCallRef.current = { ...activeCallRef.current, status: 'connected' }
+            setCallState(prev => (prev ? { ...prev, status: 'connected' } : prev))
+            startCallTimer()
+          } catch (err) {
+            console.error('Error aplicando answer WebRTC:', err)
+          }
+        }
+
+        if (d.status === 'rejected') {
+          logCallInChat(activeCallRef.current, 'rejected', 0)
+          cleanupCall(lang === 'es' ? 'Llamada rechazada.' : 'Call declined.')
+        } else if (d.status === 'ended') {
+          const msg = d.endReason === 'work_done'
+            ? (lang === 'es' ? '🔒 Trabajo finalizado: llamada cerrada.' : '🔒 Job done: call closed.')
+            : (lang === 'es' ? 'Llamada finalizada.' : 'Call ended.')
+          logCallInChat(activeCallRef.current, elapsedRef.current > 0 ? 'completed' : 'missed', elapsedRef.current)
+          cleanupCall(msg)
+        }
+      })
+
+      // Escuchar ICE candidates del destinatario
+      unsubCandidatesRef.current = onSnapshot(collection(db, 'calls', callId, 'calleeCandidates'), (snap) => {
+        snap.docChanges().forEach((change) => {
+          if (change.type === 'added' && pcRef.current) {
+            const data = change.doc.data()
+            if (pcRef.current.remoteDescription) {
+              pcRef.current.addIceCandidate(new RTCIceCandidate(data)).catch(() => {})
+            } else {
+              pendingIceRef.current.push(data)
+            }
+          }
+        })
+      })
+    } catch (err) {
+      console.error('Error iniciando llamada WebRTC:', err)
+      cleanupCall(lang === 'es' ? 'No se pudo iniciar la llamada.' : 'Could not start call.')
+    }
+  }, [me, userData, lang, attachMediaElements, watchContractDuringCall, stopRingtone, cleanupCall, endActiveCall, logCallInChat, showToast])
+
+  // ── ACEPTAR LLAMADA ENTRANTE ─────────────────────────────────────────────
+  const acceptIncomingCall = async () => {
+    const info = activeCallRef.current
+    if (!info || info.role !== 'callee') return
+    stopRingtone()
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      endActiveCall('rejected', lang === 'es' ? 'Tu dispositivo no soporta llamadas en la app.' : 'Not supported.')
+      return
+    }
+
+    let localStream
+    try {
+      localStream = await navigator.mediaDevices.getUserMedia({
+        audio: true,
+        video: info.callType === 'video' ? { facingMode: 'user', width: { ideal: 720 }, height: { ideal: 1280 } } : false,
+      })
+    } catch (err) {
+      console.error('Permiso denegado al aceptar llamada:', err)
+      endActiveCall(
+        'rejected',
+        lang === 'es' ? 'Se requiere permiso de micrófono/cámara para contestar.' : 'Mic/camera permission required.'
+      )
+      return
+    }
+
+    try {
+      activeCallRef.current = { ...info, status: 'connecting' }
+      setCallState(prev => (prev ? { ...prev, status: 'connecting' } : prev))
+
+      const callRef = doc(db, 'calls', info.callId)
+      const snap = await getDoc(callRef)
+      const callData = snap.data()
+      if (!callData || !callData.offer || callData.status !== 'ringing') {
+        cleanupCall(lang === 'es' ? 'La llamada ya finalizó.' : 'Call already ended.')
+        return
+      }
+
+      const pc = new RTCPeerConnection(ICE_SERVERS)
+      const remoteStream = new MediaStream()
+      localStreamRef.current = localStream
+      remoteStreamRef.current = remoteStream
+      pcRef.current = pc
+      pendingIceRef.current = []
+
+      localStream.getTracks().forEach(track => pc.addTrack(track, localStream))
+      pc.ontrack = (event) => {
+        event.streams[0]?.getTracks().forEach(track => remoteStream.addTrack(track))
+        attachMediaElements()
+      }
+
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+          if (activeCallRef.current) {
+            endActiveCall('ended', lang === 'es' ? 'La llamada se desconectó.' : 'Call disconnected.')
+          }
+        }
+      }
+
+      const calleeCandidatesCol = collection(db, 'calls', info.callId, 'calleeCandidates')
+      pc.onicecandidate = (event) => {
+        if (event.candidate) {
+          addDoc(calleeCandidatesCol, event.candidate.toJSON()).catch(() => {})
+        }
+      }
+
+      await pc.setRemoteDescription(new RTCSessionDescription(callData.offer))
+      const answer = await pc.createAnswer()
+      await pc.setLocalDescription(answer)
+
+      await updateDoc(callRef, {
+        status: 'connected',
+        answer: { type: answer.type, sdp: answer.sdp },
+        answeredAt: serverTimestamp(),
+      })
+
+      unsubCandidatesRef.current = onSnapshot(collection(db, 'calls', info.callId, 'callerCandidates'), (candSnap) => {
+        candSnap.docChanges().forEach((change) => {
+          if (change.type === 'added' && pcRef.current) {
+            pcRef.current.addIceCandidate(new RTCIceCandidate(change.doc.data())).catch(() => {})
+          }
+        })
+      })
+
+      activeCallRef.current = { ...activeCallRef.current, status: 'connected' }
+      setCallState(prev => (prev ? { ...prev, status: 'connected' } : prev))
+      attachMediaElements()
+      startCallTimer()
+    } catch (err) {
+      console.error('Error aceptando llamada:', err)
+      endActiveCall('ended', lang === 'es' ? 'Error al conectar la llamada.' : 'Error connecting call.')
+    }
+  }
+
+  // ── CONTROLES DURANTE LA LLAMADA ─────────────────────────────────────────
+  const toggleMute = () => {
+    const stream = localStreamRef.current
+    if (!stream) return
+    const nextMuted = !muted
+    stream.getAudioTracks().forEach(t => { t.enabled = !nextMuted })
+    setMuted(nextMuted)
+  }
+
+  const toggleCamera = () => {
+    const stream = localStreamRef.current
+    if (!stream) return
+    const nextOff = !camOff
+    stream.getVideoTracks().forEach(t => { t.enabled = !nextOff })
+    setCamOff(nextOff)
+  }
+
+  const flipCamera = async () => {
+    if (!pcRef.current || !localStreamRef.current) return
+    const nextMode = facingMode === 'user' ? 'environment' : 'user'
+    try {
+      const newStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: nextMode },
+        audio: false,
+      })
+      const newVideoTrack = newStream.getVideoTracks()[0]
+      if (!newVideoTrack) return
+
+      const sender = pcRef.current.getSenders().find(s => s.track && s.track.kind === 'video')
+      if (sender) await sender.replaceTrack(newVideoTrack)
+
+      localStreamRef.current.getVideoTracks().forEach(t => {
+        t.stop()
+        localStreamRef.current.removeTrack(t)
+      })
+      localStreamRef.current.addTrack(newVideoTrack)
+      setFacingMode(nextMode)
+      attachMediaElements()
+    } catch (err) {
+      console.warn('No se pudo cambiar de cámara:', err)
+    }
+  }
+
+  // ── LISTENER DE EVENTO GLOBAL PARA LLAMADAS SALIENTES ────────────────────
+  useEffect(() => {
+    const onStartCall = (ev) => {
+      if (ev?.detail) initiateOutgoingCall(ev.detail)
+    }
+    window.addEventListener('listo-start-call', onStartCall)
+    return () => window.removeEventListener('listo-start-call', onStartCall)
+  }, [initiateOutgoingCall])
+
+  // ── LISTENER GLOBAL DE LLAMADAS ENTRANTES EN FIRESTORE ───────────────────
+  useEffect(() => {
+    if (!me?.uid) return
+    const q = query(
+      collection(db, 'calls'),
+      where('calleeId', '==', me.uid),
+      where('status', '==', 'ringing')
+    )
+    const unsub = onSnapshot(q, (snap) => {
+      snap.docChanges().forEach((change) => {
+        if (change.type !== 'added') return
+        const callId = change.doc.id
+        if (handledIncomingIdsRef.current.has(callId)) return
+        const d = change.doc.data()
+        // Ignorar llamadas viejas (> 90 segundos)
+        const ageMs = Date.now() - (d.createdAtMs || (d.createdAt?.seconds ? d.createdAt.seconds * 1000 : Date.now()))
+        if (ageMs > 90000) return
+
+        handledIncomingIdsRef.current.add(callId)
+        if (activeCallRef.current) {
+          // Ocupado
+          updateDoc(doc(db, 'calls', callId), { status: 'rejected', endReason: 'busy' }).catch(() => {})
+          return
+        }
+
+        const incomingInfo = {
+          callId,
+          role: 'callee',
+          callType: d.type === 'video' ? 'video' : 'audio',
+          status: 'ringing',
+          remoteUid: d.callerId,
+          remoteName: d.callerName || 'Usuario',
+          remotePhoto: d.callerPhoto || null,
+          orderId: d.orderId || null,
+          bypassContractCheck: false,
+        }
+        activeCallRef.current = incomingInfo
+        setCallState(incomingInfo)
+
+        // Tono de llamada entrante
+        ringtoneRef.current = createRingtonePlayer()
+        ringtoneRef.current.start()
+
+        // Vigilar que el contrato siga activo
+        watchContractDuringCall(d.callerId, false)
+
+        // Escuchar si el llamante cancela antes de contestar
+        unsubCallDocRef.current = onSnapshot(doc(db, 'calls', callId), (cSnap) => {
+          const cd = cSnap.data()
+          if (!cd || !activeCallRef.current || activeCallRef.current.callId !== callId) return
+          if (['ended', 'missed', 'rejected'].includes(cd.status)) {
+            const msg = cd.endReason === 'work_done'
+              ? (lang === 'es' ? '🔒 Trabajo finalizado: llamada cerrada.' : '🔒 Job done: call closed.')
+              : cd.status === 'missed'
+                ? (lang === 'es' ? 'Llamada perdida.' : 'Missed call.')
+                : (lang === 'es' ? 'Llamada finalizada.' : 'Call ended.')
+            cleanupCall(msg)
+          }
+        })
+      })
+    }, (err) => {
+      console.warn('Listener de llamadas:', err?.message || err)
+    })
+
+    return () => {
+      unsub()
+    }
+  }, [me?.uid, watchContractDuringCall, cleanupCall, lang])
+
+  // Limpieza al desmontar
+  useEffect(() => {
+    return () => cleanupCall(null)
+  }, [cleanupCall])
+
+  if (!callState && !toast) return null
+
+  const initials = (callState?.remoteName || '?').substring(0, 2).toUpperCase()
+  const isVideo = callState?.callType === 'video'
+  const isIncomingRinging = callState?.role === 'callee' && callState?.status === 'ringing'
+
+  return (
+    <>
+      {/* Toast flotante de estado de llamada / bloqueo por contrato */}
+      {toast && (
+        <div
+          style={{
+            position: 'fixed',
+            top: 'max(calc(env(safe-area-inset-top, 0px) + 16px), 16px)',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            background: 'rgba(15, 23, 42, 0.96)',
+            color: '#fff',
+            padding: '12px 18px',
+            borderRadius: 16,
+            border: '1.5px solid rgba(242,96,0,0.6)',
+            boxShadow: '0 14px 36px rgba(0,0,0,0.4)',
+            fontSize: 13.5,
+            fontWeight: 700,
+            zIndex: 2000005,
+            maxWidth: '92vw',
+            textAlign: 'center',
+          }}
+        >
+          {toast}
+        </div>
+      )}
+
+      {/* Pantalla completa de llamada / videollamada */}
+      {callState && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 2000000,
+            background: 'linear-gradient(160deg, #0F172A 0%, #1E1B4B 55%, #1A1A2E 100%)',
+            color: '#fff',
+            display: 'flex',
+            flexDirection: 'column',
+            justifyContent: 'space-between',
+            overflow: 'hidden',
+          }}
+        >
+          <style>{`
+            @keyframes callPulseRing {
+              0% { transform: scale(0.95); opacity: 0.7; }
+              70% { transform: scale(1.45); opacity: 0; }
+              100% { transform: scale(1.45); opacity: 0; }
+            }
+          `}</style>
+
+          {/* Audio remoto siempre montado para asegurar reproducción de voz */}
+          <audio ref={remoteAudioRef} autoPlay playsInline style={{ display: 'none' }} />
+
+          {/* Video remoto a pantalla completa si es videollamada conectada */}
+          {isVideo && (
+            <video
+              ref={remoteVideoRef}
+              autoPlay
+              playsInline
+              style={{
+                position: 'absolute',
+                inset: 0,
+                width: '100%',
+                height: '100%',
+                objectFit: 'cover',
+                background: '#020617',
+                opacity: callState.status === 'connected' ? 1 : 0.25,
+                transition: 'opacity 0.3s',
+              }}
+            />
+          )}
+
+          {/* Video local PiP en videollamada */}
+          {isVideo && !isIncomingRinging && !camOff && (
+            <video
+              ref={localVideoRef}
+              autoPlay
+              playsInline
+              muted
+              style={{
+                position: 'absolute',
+                top: 'max(calc(env(safe-area-inset-top, 0px) + 74px), 74px)',
+                right: 16,
+                width: 112,
+                height: 158,
+                borderRadius: 18,
+                objectFit: 'cover',
+                border: '2px solid rgba(255,255,255,0.65)',
+                boxShadow: '0 10px 28px rgba(0,0,0,0.45)',
+                zIndex: 5,
+                transform: facingMode === 'user' ? 'scaleX(-1)' : 'none',
+              }}
+            />
+          )}
+
+          {/* Cabecera */}
+          <div
+            style={{
+              position: 'relative',
+              zIndex: 4,
+              padding: 'max(calc(env(safe-area-inset-top, 0px) + 18px), 24px) 20px 14px',
+              background: isVideo ? 'linear-gradient(180deg, rgba(0,0,0,0.72), transparent)' : 'transparent',
+              textAlign: 'center',
+            }}
+          >
+            <div
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                background: 'rgba(242,96,0,0.22)',
+                border: '1px solid rgba(242,96,0,0.55)',
+                padding: '5px 12px',
+                borderRadius: 999,
+                fontSize: 11.5,
+                fontWeight: 800,
+                color: '#FFD4B0',
+                marginBottom: 8,
+              }}
+            >
+              <span>🔒</span>
+              <span>
+                {isVideo
+                  ? (lang === 'es' ? 'Videollamada Segura · Listo Patrón' : 'Secure Video Call · Listo Patrón')
+                  : (lang === 'es' ? 'Llamada Segura · Listo Patrón' : 'Secure Voice Call · Listo Patrón')}
+              </span>
+            </div>
+
+            {isVideo && callState.status === 'connected' && (
+              <div>
+                <h2 style={{ margin: '4px 0 2px', fontSize: 20, fontWeight: 900 }}>{callState.remoteName}</h2>
+                <p style={{ margin: 0, fontSize: 13, fontWeight: 700, color: '#34D399', fontVariantNumeric: 'tabular-nums' }}>
+                  ● {formatCallTimer(elapsed)}
+                </p>
+              </div>
+            )}
+          </div>
+
+          {/* Centro: Avatar y estado (en llamadas de voz o mientras suena/conecta) */}
+          {(!isVideo || callState.status !== 'connected') && (
+            <div
+              style={{
+                position: 'relative',
+                zIndex: 4,
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flex: 1,
+                padding: '0 24px',
+                textAlign: 'center',
+              }}
+            >
+              <div style={{ position: 'relative', width: 124, height: 124, marginBottom: 22 }}>
+                {callState.status !== 'connected' && (
+                  <>
+                    <div style={{ position: 'absolute', inset: 0, borderRadius: '50%', border: '3px solid #F26000', animation: 'callPulseRing 1.8s ease-out infinite' }} />
+                    <div style={{ position: 'absolute', inset: 0, borderRadius: '50%', border: '3px solid #FF8533', animation: 'callPulseRing 1.8s ease-out 0.6s infinite' }} />
+                  </>
+                )}
+                {callState.remotePhoto ? (
+                  <img
+                    src={callState.remotePhoto}
+                    alt={callState.remoteName}
+                    style={{
+                      width: 124,
+                      height: 124,
+                      borderRadius: '50%',
+                      objectFit: 'cover',
+                      border: '4px solid #F26000',
+                      boxShadow: '0 14px 40px rgba(242,96,0,0.4)',
+                      position: 'relative',
+                      zIndex: 2,
+                    }}
+                  />
+                ) : (
+                  <div
+                    style={{
+                      width: 124,
+                      height: 124,
+                      borderRadius: '50%',
+                      background: 'linear-gradient(135deg, #F26000, #FF8533)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      fontSize: 42,
+                      fontWeight: 900,
+                      border: '4px solid rgba(255,255,255,0.85)',
+                      boxShadow: '0 14px 40px rgba(242,96,0,0.4)',
+                      position: 'relative',
+                      zIndex: 2,
+                    }}
+                  >
+                    {initials}
+                  </div>
+                )}
+              </div>
+
+              <h2 style={{ margin: '0 0 8px', fontSize: 26, fontWeight: 900 }}>{callState.remoteName}</h2>
+              <p style={{ margin: 0, fontSize: 15, fontWeight: 700, color: callState.status === 'connected' ? '#34D399' : '#CBD5E1' }}>
+                {isIncomingRinging
+                  ? (isVideo
+                    ? (lang === 'es' ? '📹 Videollamada entrante...' : '📹 Incoming video call...')
+                    : (lang === 'es' ? '📞 Llamada de voz entrante...' : '📞 Incoming voice call...'))
+                  : callState.status === 'ringing'
+                    ? (lang === 'es' ? 'Llamando...' : 'Calling...')
+                    : callState.status === 'connecting'
+                      ? (lang === 'es' ? 'Conectando...' : 'Connecting...')
+                      : formatCallTimer(elapsed)}
+              </p>
+              <p style={{ margin: '12px 0 0', fontSize: 12, color: 'rgba(255,255,255,0.55)', maxWidth: 280 }}>
+                {lang === 'es'
+                  ? 'Llamada privada dentro de la app sin compartir números personales.'
+                  : 'Private in-app call without sharing personal phone numbers.'}
+              </p>
+            </div>
+          )}
+
+          {/* Controles inferiores */}
+          <div
+            style={{
+              position: 'relative',
+              zIndex: 5,
+              padding: '22px 24px max(calc(env(safe-area-inset-bottom, 0px) + 34px), 36px)',
+              background: isVideo ? 'linear-gradient(0deg, rgba(0,0,0,0.82), transparent)' : 'rgba(15,23,42,0.45)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 20,
+            }}
+          >
+            {isIncomingRinging ? (
+              <>
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
+                  <button
+                    type="button"
+                    onClick={() => endActiveCall('rejected')}
+                    style={{
+                      width: 68,
+                      height: 68,
+                      borderRadius: '50%',
+                      border: 'none',
+                      background: '#EF4444',
+                      color: '#fff',
+                      fontSize: 28,
+                      cursor: 'pointer',
+                      boxShadow: '0 10px 26px rgba(239,68,68,0.45)',
+                    }}
+                  >
+                    ✕
+                  </button>
+                  <span style={{ fontSize: 12.5, fontWeight: 700, color: '#FCA5A5' }}>
+                    {lang === 'es' ? 'Rechazar' : 'Decline'}
+                  </span>
+                </div>
+
+                <div style={{ width: 32 }} />
+
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
+                  <button
+                    type="button"
+                    onClick={acceptIncomingCall}
+                    style={{
+                      width: 68,
+                      height: 68,
+                      borderRadius: '50%',
+                      border: 'none',
+                      background: '#10B981',
+                      color: '#fff',
+                      fontSize: 28,
+                      cursor: 'pointer',
+                      boxShadow: '0 10px 26px rgba(16,185,129,0.5)',
+                    }}
+                  >
+                    {isVideo ? '📹' : '📞'}
+                  </button>
+                  <span style={{ fontSize: 12.5, fontWeight: 700, color: '#6EE7B7' }}>
+                    {lang === 'es' ? 'Contestar' : 'Answer'}
+                  </span>
+                </div>
+              </>
+            ) : (
+              <>
+                {/* Silenciar micrófono */}
+                <button
+                  type="button"
+                  onClick={toggleMute}
+                  title={muted ? 'Activar micrófono' : 'Silenciar'}
+                  style={{
+                    width: 56,
+                    height: 56,
+                    borderRadius: '50%',
+                    border: 'none',
+                    background: muted ? '#FFFFFF' : 'rgba(255,255,255,0.18)',
+                    color: muted ? '#0F172A' : '#FFFFFF',
+                    fontSize: 22,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {muted ? '🔇' : '🎙️'}
+                </button>
+
+                {/* Controles extra para videollamada */}
+                {isVideo && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={toggleCamera}
+                      title={camOff ? 'Encender cámara' : 'Apagar cámara'}
+                      style={{
+                        width: 56,
+                        height: 56,
+                        borderRadius: '50%',
+                        border: 'none',
+                        background: camOff ? '#FFFFFF' : 'rgba(255,255,255,0.18)',
+                        color: camOff ? '#0F172A' : '#FFFFFF',
+                        fontSize: 22,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {camOff ? '🚫' : '📹'}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={flipCamera}
+                      title={lang === 'es' ? 'Cambiar cámara' : 'Flip camera'}
+                      style={{
+                        width: 56,
+                        height: 56,
+                        borderRadius: '50%',
+                        border: 'none',
+                        background: 'rgba(255,255,255,0.18)',
+                        color: '#FFFFFF',
+                        fontSize: 22,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      🔄
+                    </button>
+                  </>
+                )}
+
+                {/* Colgar */}
+                <button
+                  type="button"
+                  onClick={() => endActiveCall('ended')}
+                  title={lang === 'es' ? 'Colgar' : 'Hang up'}
+                  style={{
+                    width: 64,
+                    height: 64,
+                    borderRadius: '50%',
+                    border: 'none',
+                    background: '#EF4444',
+                    color: '#fff',
+                    fontSize: 24,
+                    cursor: 'pointer',
+                    boxShadow: '0 10px 26px rgba(239,68,68,0.45)',
+                  }}
+                >
+                  📵
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </>
+  )
+}

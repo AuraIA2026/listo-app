@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import {
   collection, query, where, orderBy, onSnapshot,
-  addDoc, serverTimestamp, doc, setDoc, getDoc, getDocs,
+  addDoc, serverTimestamp, doc, setDoc, getDoc,
   updateDoc, deleteDoc, arrayUnion
 } from 'firebase/firestore'
 import { auth, db } from '../firebase'
@@ -9,15 +9,19 @@ import './ChatPage.css'
 import ReportModal from '../components/ReportModal'
 export { ReportModal }
 
+import logoBlanco from '../assets/logo-blanco.png'
+import { checkActiveContract, subscribeActiveContract } from '../utils/activeContractGuard'
+import { validateChatMessage } from '../utils/chatGuard'
+import { startInAppCall } from '../utils/callBus'
+import { AudioMessageBubble, VoiceRecorderControl } from '../components/VoiceNoteControls'
+
 const quickReplies = [
   '¿Cuándo puedes venir?',
-  '¿Cuánto cuesta?',
+  'Ya estoy en camino 👍',
   '¡Gracias!',
   'Confirmado 👍',
   'Necesito más información',
 ]
-
-import logoBlanco from '../assets/logo-blanco.png'
 
 // ── Genera un ID de conversación determinista entre dos usuarios ──────────────
 const getChatId = (uid1, uid2) =>
@@ -112,27 +116,87 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
     other?.isAdmin === true ||
     other?.isOfficial === true
   )
+
   const [chats, setChats] = useState([])
+  const [searchTerm, setSearchTerm] = useState('')
   const [activeChatId, setActiveChatId] = useState(null)
   const [otherUser, setOtherUser] = useState(null)
   const [messages, setMessages] = useState([])
-  
+
   const [inputText, setInputText] = useState('')
   const [isTyping, setIsTyping] = useState(false)
-  
+  const [guardWarning, setGuardWarning] = useState(null)
+  const [isRecordingAudio, setIsRecordingAudio] = useState(false)
+
   const [loadingChats, setLoadingChats] = useState(true)
   const [loadingMessages, setLoadingMessages] = useState(true)
-  
+
   const [showQuick, setShowQuick] = useState(false)
   const [showReport, setShowReport] = useState(false)
-  const [selectedMsgId, setSelectedMsgId] = useState(null) // Para opciones de borrar/copiar
+  const [selectedMsgId, setSelectedMsgId] = useState(null)
   const [chatBlocked, setChatBlocked] = useState(false)
   const [blockedBy, setBlockedBy] = useState(null)
   const [requireHirePro, setRequireHirePro] = useState(null)
-  
+  const [requireHireReason, setRequireHireReason] = useState('no_contract') // 'no_contract' | 'pending' | 'finished'
+
+  // Estado del contrato activo para la conversación abierta en vivo
+  const [contractState, setContractState] = useState({
+    hasActiveContract: false,
+    activeOrder: null,
+    hasPendingOrder: false,
+    hadPreviousOrder: false,
+    loading: true,
+  })
+
+  // Mapa de contratos activos para badges en la lista de conversaciones { [otherUid]: boolean }
+  const [activeContractMap, setActiveContractMap] = useState({})
+
   const messagesEndRef = useRef(null)
   const inputRef = useRef(null)
   const typingTimer = useRef(null)
+
+  // ── Escuchar órdenes activas del usuario para marcar en vivo qué chats tienen contrato activo ──
+  useEffect(() => {
+    if (!me?.uid) return
+    const qClient = query(collection(db, 'orders'), where('clientId', '==', me.uid))
+    const qPro = query(collection(db, 'orders'), where('proId', '==', me.uid))
+    let clientActive = new Set()
+    let proActive = new Set()
+
+    const isLive = (d) => {
+      const s = String(d?.status || '').toLowerCase()
+      return ['accepted', 'confirmado', 'onway', 'arrived', 'trato', 'working', 'cooking', 'preparing', 'ready'].includes(s)
+    }
+
+    const rebuild = () => {
+      const merged = {}
+      clientActive.forEach(id => { merged[id] = true })
+      proActive.forEach(id => { merged[id] = true })
+      setActiveContractMap(merged)
+    }
+
+    const u1 = onSnapshot(qClient, (snap) => {
+      const next = new Set()
+      snap.forEach(docSnap => {
+        const d = docSnap.data()
+        if (isLive(d) && d.proId) next.add(d.proId)
+      })
+      clientActive = next
+      rebuild()
+    }, () => {})
+
+    const u2 = onSnapshot(qPro, (snap) => {
+      const next = new Set()
+      snap.forEach(docSnap => {
+        const d = docSnap.data()
+        if (isLive(d) && d.clientId) next.add(d.clientId)
+      })
+      proActive = next
+      rebuild()
+    }, () => {})
+
+    return () => { u1(); u2() }
+  }, [me?.uid])
 
   // ── Cargar lista de conversaciones del usuario actual ─────────────────────
   useEffect(() => {
@@ -148,15 +212,15 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
         const d = docSnap.data()
         const otherId = d.members.find(id => id !== me.uid)
         if (!otherId) continue
-        
-        let other = d.otherUserCache?.[otherId] || null
+
+        let other = d.otherUserCache?.[otherId] ? { ...d.otherUserCache[otherId] } : null
         if (!other) {
           try {
             const uSnap = await getDoc(doc(db, 'users', otherId))
             if (uSnap.exists()) other = { uid: otherId, ...uSnap.data() }
-          } catch (e) { }
+          } catch (_) {}
         }
-        
+
         // PROTECCIÓN DE MODO OFICIAL SOPORTE / ADMINISTRACIÓN
         if (other && (
           (typeof other.email === 'string' && ADMIN_EMAILS.includes(other.email.toLowerCase().trim())) ||
@@ -165,9 +229,9 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
           other.isOfficial === true ||
           (d.isAdminChat === true && isOtherAdminOrSupport(other, otherId))
         )) {
-           other.isOfficial = true;
-           other.name = 'Listo Patrón Oficial ✅';
-           other.specialty = 'Centro de Ayuda y Administración';
+          other.isOfficial = true
+          other.name = 'Listo Patrón Oficial ✅'
+          other.specialty = 'Centro de Ayuda y Administración'
         }
 
         list.push({
@@ -185,6 +249,34 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
     return () => unsub()
   }, []) // eslint-disable-line
 
+  // ── Suscripción en vivo al contrato activo de la conversación abierta ─────
+  const activeTargetIsOfficial = Boolean(otherUser && isOtherAdminOrSupport(otherUser, otherUser.uid))
+  const bypassContractLock = isMeAdmin || activeTargetIsOfficial
+
+  useEffect(() => {
+    if (!activeChatId || !otherUser?.uid || !me?.uid) return
+    if (bypassContractLock) {
+      setContractState({
+        hasActiveContract: true,
+        activeOrder: null,
+        hasPendingOrder: false,
+        hadPreviousOrder: true,
+        loading: false,
+      })
+      return
+    }
+    setContractState(prev => ({ ...prev, loading: true }))
+    const unsub = subscribeActiveContract(me.uid, otherUser.uid, (state) => {
+      setContractState(state)
+      if (!state.hasActiveContract) {
+        setShowQuick(false)
+      }
+    })
+    return () => unsub()
+  }, [activeChatId, otherUser?.uid, me?.uid, bypassContractLock])
+
+  const canCommunicate = !chatBlocked && (bypassContractLock || Boolean(contractState.hasActiveContract))
+
   // ── Escuchar mensajes del chat activo ─────────────────────────────────────
   useEffect(() => {
     if (!activeChatId) {
@@ -199,20 +291,19 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
       const msgs = snap.docs.map(d => ({ id: d.id, ...d.data() }))
       setMessages(msgs)
       setLoadingMessages(false)
-      
-      // Auto-scroll robusto
+
       setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 100)
-      
+
       if (me) {
         updateDoc(doc(db, 'chats', activeChatId), {
           [`unreadCount.${me.uid}`]: 0
-        }).catch(() => { })
+        }).catch(() => {})
       }
     })
     return () => unsub()
   }, [activeChatId]) // eslint-disable-line
 
-  // ── Escuchar typing y bloqueo del otro usuario ──────────────────────────────
+  // ── Escuchar typing y bloqueo del otro usuario ────────────────────────────
   useEffect(() => {
     if (!activeChatId || !otherUser) return
     const unsub = onSnapshot(doc(db, 'chats', activeChatId), (snap) => {
@@ -224,25 +315,31 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
     return () => unsub()
   }, [activeChatId, otherUser])
 
-  // ── Abrir o crear conversación ────────────────────────────────────────────
+  // ── Abrir o crear conversación (requiere contrato activo aceptado) ────────
   const openOrCreateChat = async (otherId, otherData) => {
     if (!me) return
 
     const targetIsOfficial = isOtherAdminOrSupport(otherData, otherId)
 
-    // Si soy el administrador o si el otro usuario es soporte/administrador, NO se requiere contratación previa
     if (!isMeAdmin && !targetIsOfficial) {
       try {
-        const q1 = query(collection(db, 'orders'), where('clientId', '==', me.uid), where('proId', '==', otherId))
-        const q2 = query(collection(db, 'orders'), where('proId', '==', me.uid), where('clientId', '==', otherId))
-        const [snap1, snap2] = await Promise.all([getDocs(q1), getDocs(q2)])
-
-        if (snap1.empty && snap2.empty) {
+        const contract = await checkActiveContract(me.uid, otherId)
+        if (!contract.hasActiveContract) {
+          setRequireHireReason(
+            contract.hasPendingOrder
+              ? 'pending'
+              : contract.hadPreviousOrder
+                ? 'finished'
+                : 'no_contract'
+          )
           setRequireHirePro({ uid: otherId, ...otherData })
           return
         }
       } catch (err) {
-        console.error('Error verificando órdenes:', err)
+        console.error('Error verificando contrato activo:', err)
+        setRequireHireReason('no_contract')
+        setRequireHirePro({ uid: otherId, ...otherData })
+        return
       }
     }
 
@@ -258,6 +355,7 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
     const otherSpecialty = targetIsOfficial ? 'Centro de Ayuda y Administración' : (otherData?.category || otherData?.service || otherData?.specialty || (otherData?.role === 'professional' ? 'Profesional' : 'Cliente'))
     const otherPhoto = otherData?.profilePic || otherData?.photoURL || null
 
+    // NOTA DE SEGURIDAD: No guardamos números de teléfono en otherUserCache para evitar trato fuera de la app
     const initialCache = {
       [me.uid]: {
         uid: me.uid,
@@ -271,7 +369,6 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
         uid: otherId,
         name: otherName,
         email: otherData?.email || '',
-        phone: otherData?.phone || '',
         specialty: otherSpecialty,
         photoURL: otherPhoto,
         isOfficial: targetIsOfficial,
@@ -296,17 +393,18 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
         ...(isMeAdmin ? { isAdminChat: true } : {})
       }).catch(() => {})
     }
-    
+
     let mappedOther = { uid: otherId, ...otherData }
     if (targetIsOfficial) {
-       mappedOther.isOfficial = true;
-       mappedOther.name = 'Listo Patrón Oficial ✅';
-       mappedOther.specialty = 'Centro de Ayuda y Administración';
+      mappedOther.isOfficial = true
+      mappedOther.name = 'Listo Patrón Oficial ✅'
+      mappedOther.specialty = 'Centro de Ayuda y Administración'
     }
-    
+
     setOtherUser(mappedOther)
     setActiveChatId(chatId)
     setLoadingMessages(true)
+    setGuardWarning(null)
   }
 
   // ── Abrir chat directo desde otro componente (professional prop) ──────────
@@ -317,25 +415,36 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
     openOrCreateChat(otherId, professional)
   }, [professional]) // eslint-disable-line
 
-  // ── Enviar mensaje ────────────────────────────────────────────────────────
+  // ── Enviar mensaje de texto (con filtro anti-teléfonos y contrato activo) ──
   const sendMessage = async (text) => {
-    if (!text.trim() || !activeChatId || !me) return
+    if (!canCommunicate || !text.trim() || !activeChatId || !me) return
     const trimmed = text.trim()
+
+    if (!bypassContractLock) {
+      const check = validateChatMessage(trimmed, lang)
+      if (check.blocked) {
+        setGuardWarning(check.reason)
+        return
+      }
+    }
+
+    setGuardWarning(null)
     setInputText('')
     setShowQuick(false)
 
     updateDoc(doc(db, 'chats', activeChatId), {
       [`typing.${me.uid}`]: false
-    }).catch(() => { })
+    }).catch(() => {})
 
     await addDoc(collection(db, 'chats', activeChatId, 'messages'), {
+      type: 'text',
       text: trimmed,
       senderId: me.uid,
       senderName: isMeAdmin ? 'Listo Patrón Oficial ✅' : (userData?.name || 'Usuario'),
       isAdminMessage: isMeAdmin,
       createdAt: serverTimestamp(),
       status: 'sent',
-    }).catch(() => { })
+    }).catch(() => {})
 
     const otherId = otherUser?.uid
     await updateDoc(doc(db, 'chats', activeChatId), {
@@ -343,7 +452,47 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
       updatedAt: serverTimestamp(),
       ...(otherId ? { [`unreadCount.${otherId}`]: (chats.find(c => c.chatId === activeChatId)?.unread || 0) + 1 } : {}),
       ...(isMeAdmin ? { lastMsgByAdmin: true } : {}),
-    }).catch(() => { })
+    }).catch(() => {})
+  }
+
+  // ── Enviar nota de voz (Audio) ────────────────────────────────────────────
+  const sendAudioMessage = async ({ audioUrl, duration, mimeType }) => {
+    if (!canCommunicate || !activeChatId || !me || !audioUrl) return
+    const label = lang === 'es' ? '🎤 Nota de voz' : '🎤 Voice note'
+    const otherId = otherUser?.uid
+
+    await addDoc(collection(db, 'chats', activeChatId, 'messages'), {
+      type: 'audio',
+      text: label,
+      audioUrl,
+      audioDuration: duration || 1,
+      audioMime: mimeType || 'audio/webm',
+      senderId: me.uid,
+      senderName: isMeAdmin ? 'Listo Patrón Oficial ✅' : (userData?.name || 'Usuario'),
+      isAdminMessage: isMeAdmin,
+      createdAt: serverTimestamp(),
+      status: 'sent',
+    }).catch(() => {})
+
+    await updateDoc(doc(db, 'chats', activeChatId), {
+      lastMsg: label,
+      updatedAt: serverTimestamp(),
+      ...(otherId ? { [`unreadCount.${otherId}`]: (chats.find(c => c.chatId === activeChatId)?.unread || 0) + 1 } : {}),
+      ...(isMeAdmin ? { lastMsgByAdmin: true } : {}),
+    }).catch(() => {})
+  }
+
+  // ── Iniciar llamada de voz o videollamada interna ─────────────────────────
+  const handleStartCall = (callType) => {
+    if (!canCommunicate || !otherUser?.uid) return
+    startInAppCall({
+      targetUid: otherUser.uid,
+      targetName: otherUser.name || 'Usuario',
+      targetPhoto: otherUser.photoURL || otherUser.profilePic || null,
+      callType,
+      orderId: contractState.activeOrder?.id || null,
+      bypassContractCheck: bypassContractLock,
+    })
   }
 
   const handleBlockUser = async () => {
@@ -362,8 +511,9 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
 
   // ── Opciones de Mensaje (Borrar / Copiar) ─────────────────────────────────
   const handleDeleteMessage = async (msgId) => {
+    if (!canCommunicate) return
     if (window.confirm(lang === 'es' ? '¿Quieres eliminar este mensaje para todos?' : 'Delete message for everyone?')) {
-      await deleteDoc(doc(db, 'chats', activeChatId, 'messages', msgId)).catch(() => { })
+      await deleteDoc(doc(db, 'chats', activeChatId, 'messages', msgId)).catch(() => {})
       setSelectedMsgId(null)
     }
   }
@@ -375,18 +525,23 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
 
   // ── Indicador de typing ───────────────────────────────────────────────────
   const handleInputChange = (e) => {
+    if (!canCommunicate) return
     setInputText(e.target.value)
+    if (guardWarning) setGuardWarning(null)
     if (!activeChatId || !me) return
-    updateDoc(doc(db, 'chats', activeChatId), { [`typing.${me.uid}`]: true }).catch(() => { })
-    
+    updateDoc(doc(db, 'chats', activeChatId), { [`typing.${me.uid}`]: true }).catch(() => {})
+
     clearTimeout(typingTimer.current)
     typingTimer.current = setTimeout(() => {
-      updateDoc(doc(db, 'chats', activeChatId), { [`typing.${me.uid}`]: false }).catch(() => { })
+      updateDoc(doc(db, 'chats', activeChatId), { [`typing.${me.uid}`]: false }).catch(() => {})
     }, 2000)
   }
 
   const handleKeyDown = (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(inputText) }
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault()
+      sendMessage(inputText)
+    }
   }
 
   const formatTime = (ts) => {
@@ -395,7 +550,7 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
       const d = ts.toDate ? ts.toDate() : new Date(ts)
       if (isNaN(d.getTime())) return ''
       return d.toLocaleTimeString('es-DO', { hour: '2-digit', minute: '2-digit' })
-    } catch (e) { return '' }
+    } catch (_) { return '' }
   }
 
   const formatLastTime = (ts) => {
@@ -410,15 +565,84 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
       if (diff < 86400000) return d.toLocaleTimeString('es-DO', { hour: '2-digit', minute: '2-digit' })
       if (diff < 604800000) return ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'][d.getDay()]
       return d.toLocaleDateString('es-DO', { day: '2-digit', month: '2-digit' })
-    } catch (e) { return '' }
+    } catch (_) { return '' }
   }
 
   const totalUnread = chats.reduce((s, c) => s + (c.unread || 0), 0)
+
+  // Modal de contratación requerida (reutilizable desde lista o navegación directa)
+  const renderRequireHireModal = () => {
+    if (!requireHirePro) return null
+    const title = requireHireReason === 'pending'
+      ? (lang === 'es' ? 'Pedido pendiente de aceptación' : 'Order Pending Acceptance')
+      : requireHireReason === 'finished'
+        ? (lang === 'es' ? 'Contrato finalizado' : 'Contract Finished')
+        : (lang === 'es' ? 'Contratación requerida' : 'Booking Required')
+
+    const desc = requireHireReason === 'pending'
+      ? (lang === 'es'
+        ? `Tu solicitud con ${requireHirePro.name || 'este profesional'} está pendiente. El chat, audios, llamadas y videollamadas se activarán automáticamente cuando el pedido sea aceptado.`
+        : `Your order with ${requireHirePro.name || 'this professional'} is pending. Communication unlocks once accepted.`)
+      : requireHireReason === 'finished'
+        ? (lang === 'es'
+          ? `El trabajo anterior con ${requireHirePro.name || 'este profesional'} ya finalizó. Para volver a hablar, enviar audios o llamar, realiza una nueva contratación.`
+          : `The previous job with ${requireHirePro.name || 'this professional'} has ended. Create a new booking to communicate again.`)
+        : (lang === 'es'
+          ? `Para chatear, enviar audios o llamar a ${requireHirePro.name || 'este profesional'}, primero debes contratar sus servicios y esperar que acepte el pedido.`
+          : `To chat, send audio, or call ${requireHirePro.name || 'this professional'}, you must first book their services.`)
+
+    return (
+      <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', zIndex: 99999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
+        <div style={{ background: '#fff', borderRadius: 24, padding: '28px 24px', width: '100%', maxWidth: 360, textAlign: 'center', boxShadow: '0 20px 40px rgba(0,0,0,0.25)' }}>
+          <div style={{ width: 60, height: 60, borderRadius: '50%', background: '#FFF3EC', color: '#F26000', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 28, margin: '0 auto 16px', boxShadow: '0 4px 12px rgba(242,96,0,0.15)' }}>
+            {requireHireReason === 'pending' ? '⏳' : '🔒'}
+          </div>
+          <h3 style={{ margin: '0 0 8px', fontSize: 19, color: '#1A1A2E', fontWeight: 800 }}>{title}</h3>
+          <p style={{ fontSize: 14, color: '#64748B', lineHeight: 1.5, margin: '0 0 20px' }}>{desc}</p>
+          {requireHireReason !== 'pending' && userRole !== 'pro' && (
+            <button
+              onClick={() => {
+                const targetPro = requireHirePro
+                setRequireHirePro(null)
+                if (navigate) navigate('booking', targetPro)
+              }}
+              style={{ width: '100%', padding: '14px', borderRadius: 16, border: 'none', background: 'linear-gradient(135deg, #F26000, #C24D00)', color: '#fff', fontWeight: 'bold', fontSize: 15, cursor: 'pointer', boxShadow: '0 6px 18px rgba(242,96,0,0.3)', marginBottom: 10 }}
+            >
+              📅 {lang === 'es' ? 'Contratar a este profesional' : 'Book this professional'}
+            </button>
+          )}
+          <button
+            onClick={() => {
+              setRequireHirePro(null)
+              setActiveChatId(null)
+            }}
+            style={{ width: '100%', padding: '12px', borderRadius: 14, border: 'none', background: '#F1F5F9', color: '#64748B', fontWeight: 'bold', fontSize: 14, cursor: 'pointer' }}
+          >
+            {lang === 'es' ? 'Volver' : 'Go back'}
+          </button>
+        </div>
+      </div>
+    )
+  }
 
   // ════════════════════════════════════════════════════════════════════════════
   // LISTA DE CONVERSACIONES
   // ════════════════════════════════════════════════════════════════════════════
   if (!activeChatId) {
+    const filteredChats = chats
+      .filter(convo => {
+        if (convo.blocked === true) return false
+        const otherId = convo.other?.uid
+        if (userData?.blockedUsers?.includes(otherId)) return false
+        if (searchTerm.trim()) {
+          const term = searchTerm.toLowerCase()
+          const n = (convo.other?.name || '').toLowerCase()
+          const sp = (convo.other?.specialty || '').toLowerCase()
+          if (!n.includes(term) && !sp.includes(term)) return false
+        }
+        return true
+      })
+
     return (
       <div className="chat-page">
         <style>{`
@@ -445,52 +669,63 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
 
         <div className="chat-search-bar">
           <span>🔍</span>
-          <input type="text" placeholder={lang === 'es' ? 'Buscar conversación...' : 'Search...'} />
+          <input
+            type="text"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            placeholder={lang === 'es' ? 'Buscar conversación...' : 'Search...'}
+          />
         </div>
 
         <div className="chat-list" style={{ paddingBottom: 80 }}>
           {loadingChats && (
             <div style={{ padding: 20 }}>
-               {[1,2,3].map(i => (
-                 <div key={i} style={{ display: 'flex', gap: 14, marginBottom: 16 }}>
-                   <div className="skeleton-bubble" style={{ width: 52, height: 52, borderRadius: 16 }} />
-                   <div style={{ flex: 1 }}>
-                     <div className="skeleton-bubble" style={{ width: '60%', height: 16, borderRadius: 8, marginBottom: 8 }} />
-                     <div className="skeleton-bubble" style={{ width: '40%', height: 12, borderRadius: 6 }} />
-                   </div>
-                 </div>
-               ))}
+              {[1, 2, 3].map(i => (
+                <div key={i} style={{ display: 'flex', gap: 14, marginBottom: 16 }}>
+                  <div className="skeleton-bubble" style={{ width: 52, height: 52, borderRadius: 16 }} />
+                  <div style={{ flex: 1 }}>
+                    <div className="skeleton-bubble" style={{ width: '60%', height: 16, borderRadius: 8, marginBottom: 8 }} />
+                    <div className="skeleton-bubble" style={{ width: '40%', height: 12, borderRadius: 6 }} />
+                  </div>
+                </div>
+              ))}
             </div>
           )}
 
-          {!loadingChats && chats.length === 0 && (
-            <div style={{ textAlign: 'center', padding: '60px 24px', opacity: 0.8 }}>
-              <p style={{ fontSize: 64, margin: '0 0 16px', filter: 'hue-rotate(-10deg)' }}>💬</p>
+          {!loadingChats && filteredChats.length === 0 && (
+            <div style={{ textAlign: 'center', padding: '60px 24px', opacity: 0.85 }}>
+              <p style={{ fontSize: 64, margin: '0 0 16px' }}>💬</p>
               <p style={{ fontSize: 18, fontWeight: 800, color: 'var(--black)', margin: '0 0 8px' }}>
                 {lang === 'es' ? 'Sin conversaciones aún' : 'No conversations yet'}
               </p>
               <p style={{ fontSize: 14, color: '#64748B', margin: 0, lineHeight: 1.5 }}>
-                {lang === 'es' ? 'Reserva un servicio para chatear con un profesional. Todo queda guardado aquí.' : 'Book a service to start chatting.'}
+                {lang === 'es'
+                  ? 'Contrata un profesional para habilitar chat, notas de voz, llamadas y videollamadas durante el trabajo.'
+                  : 'Book a professional to unlock chat, voice notes, calls, and video calls during the job.'}
               </p>
             </div>
           )}
 
-          {chats
-            .filter(convo => {
-              if (convo.blocked === true) return false
-              const otherId = convo.other?.uid
-              if (userData?.blockedUsers?.includes(otherId)) return false
-              return true
-            })
-            .map((convo, i) => (
+          {filteredChats.map((convo, i) => {
+            const otherId = convo.other?.uid
+            const isOfficial = Boolean(convo.other?.isOfficial)
+            const hasLiveContract = isMeAdmin || isOfficial || Boolean(activeContractMap[otherId])
+
+            return (
               <div
                 key={convo.chatId}
                 className="chat-list-item"
-                style={{ animation: `fadeSlideUp .35s ease ${i * 0.05}s both`, background: convo.other?.isOfficial ? 'rgba(255,215,0,0.05)' : '#fff', border: convo.other?.isOfficial ? '1px solid rgba(242,96,0,0.2)' : 'none' }}
+                style={{
+                  animation: `fadeSlideUp .35s ease ${i * 0.05}s both`,
+                  background: isOfficial ? 'rgba(255,215,0,0.05)' : '#fff',
+                  border: isOfficial ? '1px solid rgba(242,96,0,0.2)' : '1px solid rgba(0,0,0,0.04)',
+                  opacity: hasLiveContract ? 1 : 0.82,
+                }}
                 onClick={() => {
                   setOtherUser(convo.other)
                   setActiveChatId(convo.chatId)
                   setLoadingMessages(true)
+                  setGuardWarning(null)
                 }}
               >
                 <div className="cli-avatar-wrap">
@@ -499,24 +734,48 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
                     photoURL={convo.other?.photoURL}
                     color={convo.other?.color || '#F26000'}
                     size={52}
-                    online={convo.other?.online || false}
-                    isOfficial={convo.other?.isOfficial}
+                    online={hasLiveContract && (convo.other?.online || false)}
+                    isOfficial={isOfficial}
                   />
                 </div>
                 <div className="cli-body">
                   <div className="cli-top">
-                    <span className="cli-name" style={{ color: convo.other?.isOfficial ? '#F26000' : 'var(--text)', fontWeight: convo.other?.isOfficial ? 800 : 600 }}>{convo.other?.name || 'Usuario'}</span>
+                    <span className="cli-name" style={{ color: isOfficial ? '#F26000' : 'var(--text)', fontWeight: isOfficial ? 800 : 700 }}>
+                      {convo.other?.name || 'Usuario'}
+                    </span>
                     <span className="cli-time">{formatLastTime(convo.updatedAt)}</span>
                   </div>
                   <div className="cli-bottom">
                     <span className="cli-preview">{convo.lastMsg || '...'}</span>
                     {convo.unread > 0 && <span className="cli-badge">{convo.unread}</span>}
                   </div>
-                  <span className="cli-category">{convo.other?.specialty || convo.other?.proSpecialty || ''}</span>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
+                    <span className="cli-category">{convo.other?.specialty || convo.other?.proSpecialty || ''}</span>
+                    {!isOfficial && !isMeAdmin && (
+                      <span
+                        style={{
+                          fontSize: 10.5,
+                          fontWeight: 800,
+                          padding: '2px 8px',
+                          borderRadius: 999,
+                          background: hasLiveContract ? '#ECFDF5' : '#F1F5F9',
+                          color: hasLiveContract ? '#059669' : '#64748B',
+                          border: hasLiveContract ? '1px solid #A7F3D0' : '1px solid #E2E8F0',
+                        }}
+                      >
+                        {hasLiveContract
+                          ? (lang === 'es' ? '● Contrato activo' : '● Active')
+                          : (lang === 'es' ? '🔒 Finalizado' : '🔒 Closed')}
+                      </span>
+                    )}
+                  </div>
                 </div>
               </div>
-            ))}
+            )
+          })}
         </div>
+
+        {renderRequireHireModal()}
       </div>
     )
   }
@@ -524,8 +783,6 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
   // ════════════════════════════════════════════════════════════════════════════
   // CHAT ACTIVO
   // ════════════════════════════════════════════════════════════════════════════
-  const phone = otherUser?.phone || otherUser?.proPhone || otherUser?.clientPhone || null
-
   return (
     <div className="chat-page chat-active">
       <style>{`
@@ -543,48 +800,87 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
           } else {
             setActiveChatId(null)
             setMessages([])
+            setGuardWarning(null)
           }
         }}>←</button>
+
         <div className="chat-header-info">
           <Avatar
             name={otherUser?.name || '?'}
             photoURL={otherUser?.photoURL}
             color={otherUser?.color || '#F26000'}
             size={40}
-            online={otherUser?.online || false}
+            online={canCommunicate && (otherUser?.online || false)}
             isOfficial={otherUser?.isOfficial}
           />
-          <div style={{ marginLeft: 0 }}>
-            <p className="chat-header-name" style={{ color: otherUser?.isOfficial ? '#F26000' : 'var(--text)' }}>
+          <div style={{ marginLeft: 0, minWidth: 0 }}>
+            <p className="chat-header-name" style={{ color: otherUser?.isOfficial ? '#F26000' : 'var(--text)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
               {otherUser?.name || 'Usuario'}
             </p>
             <p className="chat-header-status">
-              {isTyping
-                ? <span style={{ color: 'var(--mamey)', fontWeight: 700 }}>Escribiendo...</span>
-                : otherUser?.online
-                  ? <span className="status-online">En línea</span>
-                  : <span className="status-offline">Desconectado</span>
-              }
+              {!canCommunicate && !contractState.loading ? (
+                <span style={{ color: '#DC2626', fontWeight: 700 }}>
+                  {contractState.hasPendingOrder
+                    ? (lang === 'es' ? '⏳ Esperando aceptación' : '⏳ Pending acceptance')
+                    : (lang === 'es' ? '🔒 Contrato finalizado' : '🔒 Contract closed')}
+                </span>
+              ) : isTyping ? (
+                <span style={{ color: 'var(--mamey)', fontWeight: 700 }}>Escribiendo...</span>
+              ) : (
+                <span className="status-online">
+                  {bypassContractLock
+                    ? (lang === 'es' ? 'Canal Oficial' : 'Official Channel')
+                    : (lang === 'es' ? '● Contrato activo' : '● Active contract')}
+                </span>
+              )}
             </p>
           </div>
         </div>
+
         <div className="chat-header-actions">
+          {/* Llamada de voz y videollamada internas (SOLO activas con contrato en curso) */}
+          {canCommunicate && (
+            <>
+              <button
+                type="button"
+                className="chat-action-btn call-btn"
+                title={lang === 'es' ? 'Llamada de voz en la app' : 'In-app voice call'}
+                onClick={() => handleStartCall('audio')}
+              >
+                📞
+              </button>
+              <button
+                type="button"
+                className="chat-action-btn"
+                style={{ background: '#FFF3EC', color: '#F26000' }}
+                title={lang === 'es' ? 'Videollamada en la app' : 'In-app video call'}
+                onClick={() => handleStartCall('video')}
+              >
+                📹
+              </button>
+            </>
+          )}
+
           {!isMeAdmin && (
-            <button className="chat-action-btn report-btn" title="Reportar / Bloquear" onClick={() => setShowReport(true)}>⚠️ {lang === 'es' ? 'Reportar' : 'Report'}</button>
+            <button
+              className="chat-action-btn"
+              style={{ background: '#FEE2E2', color: '#EF4444' }}
+              title="Reportar / Bloquear"
+              onClick={() => setShowReport(true)}
+            >
+              ⚠️
+            </button>
           )}
-          {phone ? (
-            <a href={`tel:${phone}`} className="chat-action-btn call-btn" title={`Llamar a ${otherUser?.name}`}
-              style={{ textDecoration: 'none' }}>📞</a>
-          ) : (
-            <button className="chat-action-btn call-btn" title="Sin número"
-              onClick={() => alert('Este perfil no tiene número.')} style={{ opacity: 0.5 }}>📞</button>
-          )}
-          {isMeAdmin ? (
-            <button className="chat-action-btn" title="Volver a Central de Mando" onClick={() => navigate('admin')} style={{ background: '#1A1A2E', color: '#FFD700', border: '1px solid rgba(255,215,0,0.6)', fontWeight: 700, fontSize: 11, padding: '6px 10px' }}>
+
+          {isMeAdmin && (
+            <button
+              className="chat-action-btn"
+              title="Volver a Central de Mando"
+              onClick={() => navigate('admin')}
+              style={{ background: '#1A1A2E', color: '#FFD700', border: '1px solid rgba(255,215,0,0.6)', fontWeight: 700, fontSize: 11, padding: '6px 10px', width: 'auto', borderRadius: 20 }}
+            >
               🛡️ Mando
             </button>
-          ) : (
-            <button className="chat-action-btn" title="Reservar" onClick={() => navigate('booking', otherUser)}>📅</button>
           )}
         </div>
       </div>
@@ -609,12 +905,21 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
         </div>
       )}
 
-      {otherUser?.specialty && !isMeAdmin && (
-        <div className="chat-pro-card">
-          <span className="chat-pro-category">{otherUser.specialty || otherUser.proSpecialty}</span>
-          <button className="chat-book-quick" onClick={() => navigate('booking', otherUser)}>
-            {lang === 'es' ? 'Contratar →' : 'Book →'}
-          </button>
+      {/* Franja de seguridad anti-teléfonos cuando el contrato está activo */}
+      {!bypassContractLock && canCommunicate && (
+        <div style={{
+          background: '#FFFBEB',
+          borderBottom: '1px solid #FDE68A',
+          padding: '7px 14px',
+          fontSize: 11.5,
+          color: '#92400E',
+          fontWeight: 700,
+          textAlign: 'center',
+          flexShrink: 0,
+        }}>
+          🛡️ {lang === 'es'
+            ? 'Comunicación segura activa durante el trabajo. No se permite escribir números de teléfono.'
+            : 'Secure in-app communication active during the job. Phone numbers are not allowed.'}
         </div>
       )}
 
@@ -628,7 +933,9 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
               <div style={{ textAlign: 'center', padding: '60px 20px' }}>
                 <p style={{ fontSize: 48, margin: '0 0 12px' }}>👋</p>
                 <p style={{ fontSize: 16, color: '#64748B', margin: 0, fontWeight: 600 }}>
-                  {lang === 'es' ? `Cifrado de extremo a extremo con ${otherUser?.name || 'el profesional'}` : `Start the conversation`}
+                  {lang === 'es'
+                    ? `Comunicación segura con ${otherUser?.name || 'el profesional'}`
+                    : `Secure communication with ${otherUser?.name || 'professional'}`}
                 </p>
               </div>
             )}
@@ -636,6 +943,25 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
             {messages.map((msg, i) => {
               const isMe = msg.senderId === me?.uid
               const isSelected = selectedMsgId === msg.id
+
+              if (msg.type === 'call_log') {
+                return (
+                  <div key={msg.id} style={{ display: 'flex', justifyContent: 'center', margin: '4px 0' }}>
+                    <div style={{
+                      background: '#FFFFFF',
+                      color: '#475569',
+                      padding: '7px 14px',
+                      borderRadius: 999,
+                      fontSize: 12.5,
+                      fontWeight: 700,
+                      border: '1px solid #E2E8F0',
+                      boxShadow: '0 2px 6px rgba(0,0,0,0.03)',
+                    }}>
+                      {msg.text} · <span style={{ opacity: 0.65 }}>{formatTime(msg.createdAt)}</span>
+                    </div>
+                  </div>
+                )
+              }
 
               return (
                 <div key={msg.id} style={{ display: 'flex', flexDirection: 'column' }}>
@@ -645,24 +971,31 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
                   >
                     {!isMe && (
                       <Avatar
-                        name={otherUser?.name || '?'} photoURL={otherUser?.photoURL}
-                        color={otherUser?.color || '#F26000'} size={28}
+                        name={otherUser?.name || '?'}
+                        photoURL={otherUser?.photoURL}
+                        color={otherUser?.color || '#F26000'}
+                        size={28}
                         isOfficial={otherUser?.isOfficial}
-                        style={{ marginRight: 6, marginBottom: 2 }}
                       />
                     )}
-                    
-                    <div 
+
+                    <div
                       className={`msg-bubble ${isMe ? 'bubble-me' : 'bubble-pro'} ${isSelected ? 'bubble-selected' : ''}`}
                       onClick={(e) => { e.stopPropagation(); setSelectedMsgId(isSelected ? null : msg.id) }}
-                      style={{ 
-                        cursor: 'pointer', transition: 'all 0.2s', transform: isSelected ? 'scale(0.98)' : 'scale(1)',
+                      style={{
+                        cursor: 'pointer',
+                        transition: 'all 0.2s',
+                        transform: isSelected ? 'scale(0.98)' : 'scale(1)',
                         background: (!isMe && otherUser?.isOfficial) ? 'linear-gradient(135deg, #1A1A2E, #2A2A4A)' : undefined,
                         color: (!isMe && otherUser?.isOfficial) ? '#FFFFFF' : undefined,
-                        border: (!isMe && otherUser?.isOfficial) ? '1px solid rgba(255,215,0,0.5)' : undefined
+                        border: (!isMe && otherUser?.isOfficial) ? '1px solid rgba(255,215,0,0.5)' : undefined,
                       }}
                     >
-                      <p className="msg-text">{msg.text}</p>
+                      {msg.type === 'audio' && msg.audioUrl ? (
+                        <AudioMessageBubble audioUrl={msg.audioUrl} duration={msg.audioDuration} isMe={isMe} lang={lang} />
+                      ) : (
+                        <p className="msg-text">{msg.text}</p>
+                      )}
                       <div className="msg-meta">
                         <span className="msg-time">{formatTime(msg.createdAt)}</span>
                         {isMe && (
@@ -674,18 +1007,24 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
                     </div>
                   </div>
 
-                  {/* Opciones del mensaje si está seleccionado */}
-                  {isSelected && (
+                  {isSelected && msg.type !== 'audio' && (
                     <div className={`msg-actions-menu ${isMe ? 'actions-right' : 'actions-left'}`}>
                       <button onClick={(e) => { e.stopPropagation(); handleCopyMessage(msg.text) }}>📄 Copiar</button>
-                      {isMe && <button onClick={(e) => { e.stopPropagation(); handleDeleteMessage(msg.id) }} className="delete-text">🗑️ Borrar</button>}
+                      {isMe && canCommunicate && (
+                        <button onClick={(e) => { e.stopPropagation(); handleDeleteMessage(msg.id) }} className="delete-text">🗑️ Borrar</button>
+                      )}
+                    </div>
+                  )}
+                  {isSelected && msg.type === 'audio' && isMe && canCommunicate && (
+                    <div className="msg-actions-menu actions-right">
+                      <button onClick={(e) => { e.stopPropagation(); handleDeleteMessage(msg.id) }} className="delete-text">🗑️ Borrar audio</button>
                     </div>
                   )}
                 </div>
               )
             })}
 
-            {isTyping && (
+            {isTyping && canCommunicate && (
               <div className="msg-bubble-wrap pro">
                 <Avatar name={otherUser?.name || '?'} photoURL={otherUser?.photoURL} color={otherUser?.color || '#F26000'} size={28} />
                 <div className="msg-bubble bubble-pro typing-bubble" style={{ marginLeft: 6 }}>
@@ -699,7 +1038,7 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
       </div>
 
       {/* ── Respuestas rápidas ── */}
-      {showQuick && (
+      {showQuick && canCommunicate && (
         <div className="quick-replies-wrap">
           {quickReplies.map((qr, i) => (
             <button key={i} className="quick-reply-chip" onClick={() => sendMessage(qr)}>{qr}</button>
@@ -707,69 +1046,120 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
         </div>
       )}
 
-      {/* ── Input ── */}
+      {/* ── Alerta de bloqueo de teléfono ── */}
+      {guardWarning && (
+        <div style={{
+          margin: '0 14px 8px',
+          padding: '10px 14px',
+          borderRadius: 14,
+          background: '#FEF2F2',
+          border: '1.5px solid #FCA5A5',
+          color: '#B91C1C',
+          fontSize: 12.5,
+          fontWeight: 700,
+          lineHeight: 1.4,
+          flexShrink: 0,
+        }}>
+          {guardWarning}
+        </div>
+      )}
+
+      {/* ── Input o Panel Bloqueado (Contrato Finalizado / Pendiente / Usuario Bloqueado) ── */}
       {chatBlocked ? (
-        <div style={{ padding: '16px', textAlign: 'center', background: '#FEE2E2', color: '#B91C1C', fontWeight: 'bold', borderRadius: '12px', margin: '16px' }}>
+        <div style={{ padding: '16px 16px 94px', textAlign: 'center', background: '#FEE2E2', color: '#B91C1C', fontWeight: 'bold' }}>
           {blockedBy === me?.uid ? 'Has bloqueado a este usuario.' : 'Esta conversación está bloqueada.'}
+        </div>
+      ) : !canCommunicate ? (
+        <div style={{
+          padding: '16px 18px 94px',
+          background: '#FFFFFF',
+          borderTop: '1px solid #E2E8F0',
+          textAlign: 'center',
+          flexShrink: 0,
+        }}>
+          <p style={{ margin: '0 0 6px', fontSize: 14, fontWeight: 900, color: '#1A1A2E' }}>
+            {contractState.loading
+              ? (lang === 'es' ? '⏳ Verificando estado del contrato...' : '⏳ Verifying contract...')
+              : contractState.hasPendingOrder
+                ? (lang === 'es' ? '⏳ Pedido pendiente de aceptación' : '⏳ Order pending acceptance')
+                : (lang === 'es' ? '🔒 Trabajo finalizado · Comunicación cerrada' : '🔒 Job finished · Communication closed')}
+          </p>
+          <p style={{ margin: '0 0 12px', fontSize: 12.5, color: '#64748B', lineHeight: 1.45 }}>
+            {contractState.hasPendingOrder
+              ? (lang === 'es'
+                ? 'El chat, notas de voz, llamadas y videollamadas se activarán automáticamente cuando el pedido sea aceptado.'
+                : 'Chat, voice notes, calls and video calls will unlock automatically once accepted.')
+              : (lang === 'es'
+                ? 'Las opciones de chat, audio, llamada y videollamada se desactivan al finalizar el trabajo hasta un próximo contrato.'
+                : 'Chat, audio, voice and video call options are disabled when the job ends until a new contract.')}
+          </p>
+          {!contractState.loading && !contractState.hasPendingOrder && userRole !== 'pro' && otherUser && !otherUser.isOfficial && (
+            <button
+              type="button"
+              onClick={() => navigate('booking', { ...otherUser, id: otherUser.uid })}
+              style={{
+                width: '100%',
+                maxWidth: 320,
+                padding: '12px 18px',
+                borderRadius: 14,
+                border: 'none',
+                background: 'linear-gradient(135deg, #F26000, #EA580C)',
+                color: '#fff',
+                fontWeight: 800,
+                fontSize: 14,
+                cursor: 'pointer',
+                boxShadow: '0 6px 18px rgba(242,96,0,0.3)',
+              }}
+            >
+              📅 {lang === 'es' ? 'Contratar nuevamente' : 'Hire again'}
+            </button>
+          )}
         </div>
       ) : (
         <div className="chat-input-bar">
-          <button
-            className={`chat-emoji-btn ${showQuick ? 'active' : ''}`}
-            onClick={() => setShowQuick(!showQuick)}
-          >⚡</button>
-          <div className="chat-input-wrap">
-            <input
-              ref={inputRef} type="text" className="chat-input"
-              placeholder={lang === 'es' ? 'Mensaje...' : 'Message...'}
-              value={inputText} onChange={handleInputChange} onKeyDown={handleKeyDown}
-              onFocus={() => setSelectedMsgId(null)}
+          {!isRecordingAudio && (
+            <>
+              <button
+                className={`chat-emoji-btn ${showQuick ? 'active' : ''}`}
+                onClick={() => setShowQuick(!showQuick)}
+              >⚡</button>
+              <div className="chat-input-wrap">
+                <input
+                  ref={inputRef}
+                  type="text"
+                  className="chat-input"
+                  placeholder={lang === 'es' ? 'Mensaje (sin números de teléfono)...' : 'Message (no phone numbers)...'}
+                  value={inputText}
+                  onChange={handleInputChange}
+                  onKeyDown={handleKeyDown}
+                  onFocus={() => setSelectedMsgId(null)}
+                />
+              </div>
+            </>
+          )}
+
+          {inputText.trim() && !isRecordingAudio ? (
+            <button
+              className="chat-send-btn active"
+              onClick={() => sendMessage(inputText)}
+            >
+              ➤
+            </button>
+          ) : (
+            <VoiceRecorderControl
+              chatId={activeChatId}
+              uid={me?.uid}
+              disabled={!canCommunicate}
+              lang={lang}
+              onRecordingStateChange={setIsRecordingAudio}
+              onSendAudio={sendAudioMessage}
             />
-          </div>
-          <button
-            className={`chat-send-btn ${inputText.trim() ? 'active' : ''}`}
-            onClick={() => sendMessage(inputText)}
-            disabled={!inputText.trim()}
-          >➤</button>
+          )}
         </div>
       )}
 
       {showReport && <ReportModal lang={lang} otherUser={otherUser} onClose={() => setShowReport(false)} onBlock={handleBlockUser} />}
-
-      {requireHirePro && (
-        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', zIndex: 99999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
-          <div style={{ background: '#fff', borderRadius: 24, padding: '28px 24px', width: '100%', maxWidth: 360, textAlign: 'center', boxShadow: '0 20px 40px rgba(0,0,0,0.25)' }}>
-            <div style={{ width: 60, height: 60, borderRadius: '50%', background: '#FFF3EC', color: '#F26000', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 28, margin: '0 auto 16px', boxShadow: '0 4px 12px rgba(242,96,0,0.15)' }}>🔒</div>
-            <h3 style={{ margin: '0 0 8px', fontSize: 19, color: '#1A1A2E', fontWeight: 800 }}>
-              {lang === 'es' ? 'Contratación requerida' : 'Booking Required'}
-            </h3>
-            <p style={{ fontSize: 14, color: '#64748B', lineHeight: 1.5, margin: '0 0 20px' }}>
-              {lang === 'es' 
-                ? `Para chatear con ${requireHirePro.name || 'este profesional'}, primero debes contratar sus servicios.`
-                : `To chat with ${requireHirePro.name || 'this professional'}, you must first book their services.`}
-            </p>
-            <button 
-              onClick={() => {
-                const targetPro = requireHirePro
-                setRequireHirePro(null)
-                if (navigate) navigate('booking', targetPro)
-              }}
-              style={{ width: '100%', padding: '14px', borderRadius: 16, border: 'none', background: 'linear-gradient(135deg, #F26000, #C24D00)', color: '#fff', fontWeight: 'bold', fontSize: 15, cursor: 'pointer', boxShadow: '0 6px 18px rgba(242,96,0,0.3)', marginBottom: 10 }}
-            >
-              📅 {lang === 'es' ? 'Contratar a este profesional' : 'Book this professional'}
-            </button>
-            <button 
-              onClick={() => {
-                setRequireHirePro(null)
-                setActiveChatId(null)
-              }}
-              style={{ width: '100%', padding: '12px', borderRadius: 14, border: 'none', background: '#F1F5F9', color: '#64748B', fontWeight: 'bold', fontSize: 14, cursor: 'pointer' }}
-            >
-              {lang === 'es' ? 'Volver' : 'Go back'}
-            </button>
-          </div>
-        </div>
-      )}
+      {renderRequireHireModal()}
     </div>
   )
 }
