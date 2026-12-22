@@ -260,8 +260,8 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
   }, [cleanupCall, logCallInChat])
 
   // Suscripción en vivo al contrato activo durante una llamada:
-  // En cuanto el profesional presione "Trabajo Finalizado" (status = 'done'),
-  // la llamada se desconecta automáticamente.
+  // En cuanto el profesional presione "¡Listo Patrón!" (status = 'done' o chat cerrado),
+  // la llamada o videollamada se corta automáticamente en ambos dispositivos.
   const watchContractDuringCall = useCallback((remoteUid, orderId = null, bypass = false) => {
     if (bypass || !me?.uid || !remoteUid) return
     if (unsubContractRef.current) { unsubContractRef.current(); unsubContractRef.current = null }
@@ -272,16 +272,20 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
         endActiveCall(
           'work_done',
           lang === 'es'
-            ? '🔒 Trabajo finalizado: la llamada se desactivó hasta un próximo contrato.'
+            ? '🔒 Trabajo finalizado (¡Listo Patrón!): la llamada se desactivó hasta un próximo contrato.'
             : '🔒 Job finished: call ended until a new contract is active.'
         )
       }
     }
 
+    const unsubs = []
     if (orderId) {
-      unsubContractRef.current = subscribeOrderActive(orderId, handleStatus)
-    } else {
-      unsubContractRef.current = subscribeActiveContract(me.uid, remoteUid, handleStatus)
+      unsubs.push(subscribeOrderActive(orderId, handleStatus))
+    }
+    unsubs.push(subscribeActiveContract(me.uid, remoteUid, handleStatus))
+
+    unsubContractRef.current = () => {
+      unsubs.forEach(fn => { try { fn() } catch (_) {} })
     }
   }, [me?.uid, endActiveCall, lang])
 

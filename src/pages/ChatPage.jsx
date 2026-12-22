@@ -175,38 +175,51 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
     if (!me?.uid) return
     const qClient = query(collection(db, 'orders'), where('clientId', '==', me.uid))
     const qPro = query(collection(db, 'orders'), where('proId', '==', me.uid))
-    let clientActive = new Set()
-    let proActive = new Set()
+    let clientOrders = []
+    let proOrders = []
 
     const isLive = (d) => {
-      const s = String(d?.status || '').toLowerCase()
+      const s = String(d?.status || '').toLowerCase().trim()
       return ['accepted', 'confirmado', 'onway', 'arrived', 'trato', 'working', 'cooking', 'preparing', 'ready'].includes(s)
     }
 
+    const orderMs = (d) => Math.max(
+      getTsMs(d?.finishedAt),
+      getTsMs(d?.cancelledAt),
+      getTsMs(d?.updatedAt),
+      getTsMs(d?.workingStartedAt),
+      getTsMs(d?.acceptedAt),
+      getTsMs(d?.createdAt)
+    )
+
     const rebuild = () => {
+      // Agrupar por contraparte y evaluar la orden MÁS RECIENTE (evita que órdenes viejas de prueba dejen activo un chat ya finalizado)
+      const latestByOther = new Map()
+      const ingest = (otherId, data) => {
+        if (!otherId) return
+        const ts = orderMs(data)
+        const prev = latestByOther.get(otherId)
+        if (!prev || ts >= prev.ts) {
+          latestByOther.set(otherId, { ts, data })
+        }
+      }
+      clientOrders.forEach(d => ingest(d.proId, d))
+      proOrders.forEach(d => ingest(d.clientId, d))
+
       const merged = {}
-      clientActive.forEach(id => { merged[id] = true })
-      proActive.forEach(id => { merged[id] = true })
+      latestByOther.forEach(({ data }, otherId) => {
+        merged[otherId] = isLive(data)
+      })
       setActiveContractMap(merged)
     }
 
     const u1 = onSnapshot(qClient, (snap) => {
-      const next = new Set()
-      snap.forEach(docSnap => {
-        const d = docSnap.data()
-        if (isLive(d) && d.proId) next.add(d.proId)
-      })
-      clientActive = next
+      clientOrders = snap.docs.map(docSnap => docSnap.data())
       rebuild()
     }, () => {})
 
     const u2 = onSnapshot(qPro, (snap) => {
-      const next = new Set()
-      snap.forEach(docSnap => {
-        const d = docSnap.data()
-        if (isLive(d) && d.clientId) next.add(d.clientId)
-      })
-      proActive = next
+      proOrders = snap.docs.map(docSnap => docSnap.data())
       rebuild()
     }, () => {})
 
@@ -268,6 +281,7 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
           otherId,
           other: normalizeOfficial(other, otherId, d.isAdminChat === true),
           isAdminChat: d.isAdminChat === true,
+          closedByWorkDone: d.closedByWorkDone === true && d.communicationActive === false,
           lastMsg: d.lastMsg || '',
           updatedAt: d.updatedAt || d.createdAt || null,
           unread: d.unreadCount?.[me.uid] || 0,
@@ -325,16 +339,17 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
 
   // ── Suscripción en vivo al contrato activo de la conversación abierta ─────
   const activeTargetIsOfficial = Boolean(otherUser && isOtherAdminOrSupport(otherUser, otherUser.uid))
-  const bypassContractLock = isMeAdmin || activeTargetIsOfficial
+  const isStrictAdminSupport = Boolean(professional?.fromAdmin === true || otherUser?.uid === 'support')
 
   useEffect(() => {
     if (!activeChatId || !otherUser?.uid || !me?.uid) return
-    if (bypassContractLock) {
+    if (isStrictAdminSupport) {
       setContractState({
         hasActiveContract: true,
         activeOrder: null,
         hasPendingOrder: false,
-        hadPreviousOrder: true,
+        hadPreviousOrder: false,
+        closedByWorkDone: false,
         loading: false,
       })
       return
@@ -344,10 +359,18 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
       setContractState(state)
       if (!state.hasActiveContract) {
         setShowQuick(false)
+        setIsRecordingAudio(false)
       }
     })
     return () => unsub()
-  }, [activeChatId, otherUser?.uid, me?.uid, bypassContractLock])
+  }, [activeChatId, otherUser?.uid, me?.uid, isStrictAdminSupport])
+
+  // Solo omitir bloqueo de contrato en soporte oficial puro (sin pedidos entre ambos).
+  // Si hubo un pedido real y el profesional presionó "¡Listo Patrón!", se bloquea SIEMPRE.
+  const bypassContractLock = Boolean(
+    isStrictAdminSupport ||
+    ((isMeAdmin || activeTargetIsOfficial) && !contractState.loading && !contractState.hadPreviousOrder && !contractState.closedByWorkDone)
+  )
 
   const canCommunicate = !chatBlocked && (bypassContractLock || Boolean(contractState.hasActiveContract))
 
@@ -405,15 +428,17 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
     if (!me) return
 
     const targetIsOfficial = isOtherAdminOrSupport(otherData, otherId)
+    const isAdminSupportOpen = Boolean(otherData?.fromAdmin === true || otherId === 'support')
 
-    if (!isMeAdmin && !targetIsOfficial) {
+    if (!isAdminSupportOpen) {
       try {
         const contract = await checkActiveContract(me.uid, otherId)
-        if (!contract.hasActiveContract) {
+        const shouldEnforce = (!isMeAdmin && !targetIsOfficial) || contract.hadPreviousOrder || contract.closedByWorkDone
+        if (shouldEnforce && !contract.hasActiveContract) {
           setRequireHireReason(
             contract.hasPendingOrder
               ? 'pending'
-              : contract.hadPreviousOrder
+              : (contract.closedByWorkDone || contract.hadPreviousOrder)
                 ? 'finished'
                 : 'no_contract'
           )
@@ -422,9 +447,11 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
         }
       } catch (err) {
         console.error('Error verificando contrato activo:', err)
-        setRequireHireReason('no_contract')
-        setRequireHirePro({ uid: otherId, ...otherData })
-        return
+        if (!isMeAdmin && !targetIsOfficial) {
+          setRequireHireReason('no_contract')
+          setRequireHirePro({ uid: otherId, ...otherData })
+          return
+        }
       }
     }
 
@@ -795,7 +822,11 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
           {filteredChats.map((convo, i) => {
             const otherId = convo.other?.uid
             const isOfficial = Boolean(convo.other?.isOfficial)
-            const hasLiveContract = isMeAdmin || isOfficial || Boolean(activeContractMap[otherId])
+            const hasOrderEntry = Object.prototype.hasOwnProperty.call(activeContractMap, otherId)
+            const isOrderClosed = convo.closedByWorkDone || (hasOrderEntry && activeContractMap[otherId] === false)
+            const hasLiveContract = isOrderClosed
+              ? false
+              : (Boolean(activeContractMap[otherId]) || (!hasOrderEntry && (isMeAdmin || isOfficial)))
 
             return (
               <div
@@ -836,16 +867,16 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
                     <span className="cli-category">{convo.other?.specialty || convo.other?.proSpecialty || ''}</span>
-                    {!isOfficial && !isMeAdmin && (
+                    {(hasOrderEntry || convo.closedByWorkDone || (!isOfficial && !isMeAdmin)) && (
                       <span
                         style={{
                           fontSize: 10.5,
                           fontWeight: 800,
                           padding: '2px 8px',
                           borderRadius: 999,
-                          background: hasLiveContract ? '#ECFDF5' : '#F1F5F9',
-                          color: hasLiveContract ? '#059669' : '#64748B',
-                          border: hasLiveContract ? '1px solid #A7F3D0' : '1px solid #E2E8F0',
+                          background: hasLiveContract ? '#ECFDF5' : '#FEF2F2',
+                          color: hasLiveContract ? '#059669' : '#DC2626',
+                          border: hasLiveContract ? '1px solid #A7F3D0' : '1px solid #FECACA',
                         }}
                       >
                         {hasLiveContract
@@ -1162,12 +1193,12 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
           textAlign: 'center',
           flexShrink: 0,
         }}>
-          <p style={{ margin: '0 0 6px', fontSize: 14, fontWeight: 900, color: '#1A1A2E' }}>
+          <p style={{ margin: '0 0 6px', fontSize: 14, fontWeight: 900, color: '#991B1B' }}>
             {contractState.loading
               ? (lang === 'es' ? '⏳ Verificando estado del contrato...' : '⏳ Verifying contract...')
               : contractState.hasPendingOrder
                 ? (lang === 'es' ? '⏳ Pedido pendiente de aceptación' : '⏳ Order pending acceptance')
-                : (lang === 'es' ? '🔒 Trabajo finalizado · Comunicación cerrada' : '🔒 Job finished · Communication closed')}
+                : (lang === 'es' ? '🔒 Trabajo finalizado (¡Listo Patrón!) · Deshabilitado' : '🔒 Job finished · Communication disabled')}
           </p>
           <p style={{ margin: '0 0 12px', fontSize: 12.5, color: '#64748B', lineHeight: 1.45 }}>
             {contractState.hasPendingOrder
@@ -1175,8 +1206,8 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
                 ? 'El chat, notas de voz, llamadas y videollamadas se activarán automáticamente cuando el pedido sea aceptado.'
                 : 'Chat, voice notes, calls and video calls will unlock automatically once accepted.')
               : (lang === 'es'
-                ? 'Las opciones de chat, audio, llamada y videollamada se desactivan al finalizar el trabajo hasta un próximo contrato.'
-                : 'Chat, audio, voice and video call options are disabled when the job ends until a new contract.')}
+                ? 'Las opciones de mensajes, audios, llamadas y videollamadas han sido deshabilitadas al finalizar el trabajo hasta un próximo contrato.'
+                : 'Messages, audio notes, voice calls and video calls are disabled now that the job has finished, until a new contract.')}
           </p>
           {!contractState.loading && !contractState.hasPendingOrder && userRole !== 'pro' && otherUser && !otherUser.isOfficial && (
             <button

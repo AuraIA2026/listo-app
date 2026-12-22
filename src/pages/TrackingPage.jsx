@@ -625,8 +625,8 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
         const d = docSnap.data()
         if (d.status) setOrderStatus(d.status)
         if (d.status === 'working') setWorkStatus('working')
-        if (d.status === 'done') setWorkStatus('done')
-        if (d.status === 'cancelled') setWorkStatus('declined_done')
+        if (d.status === 'done') { setWorkStatus('done'); setShowChat(false) }
+        if (d.status === 'cancelled') { setWorkStatus('declined_done'); setShowChat(false) }
         if (d.status === 'arrived') { setStatus('arrived'); setWorkStatus('awaiting_deal'); stopArrivingSound() }
         if (d.estimatedTime !== undefined) setEta(d.estimatedTime)
         if (d.paymentStatus !== undefined) setPaymentStatus(d.paymentStatus)

@@ -59,11 +59,14 @@ export default function FloatingChat({
   const seenMsgIds = useRef(new Set())
   const isFirstLoad = useRef(true)
 
-  // Suscripción en tiempo real al contrato activo (se bloquea inmediatamente al presionar Trabajo Finalizado)
+  // Suscripción en tiempo real al contrato activo (se bloquea inmediatamente al presionar ¡Listo Patrón!)
   useEffect(() => {
     if (!me?.uid || !otherUid) return
     const unsub = subscribeActiveContract(me.uid, otherUid, (state) => {
       setContractState(state)
+      if (!state.hasActiveContract) {
+        setIsRecordingAudio(false)
+      }
     })
     return () => unsub()
   }, [me?.uid, otherUid])
@@ -423,8 +426,8 @@ export default function FloatingChat({
                     ? '⏳ El chat, audios, llamadas y videollamadas se activarán cuando el pedido sea aceptado.'
                     : '⏳ Chat, audio, voice & video calls will unlock once the order is accepted.')
                   : (lang === 'es'
-                    ? '🔒 Trabajo finalizado. El chat, audios, llamadas y videollamadas están desactivados hasta un próximo contrato.'
-                    : '🔒 Job finished. Chat, audio, voice & video calls are disabled until a new contract.')}
+                    ? '🔒 Trabajo finalizado (¡Listo Patrón!). Los mensajes, audios, llamadas y videollamadas han sido deshabilitados hasta un próximo contrato.'
+                    : '🔒 Job finished. Messages, audio, voice & video calls are disabled until a new contract.')}
             </p>
           </div>
         ) : (

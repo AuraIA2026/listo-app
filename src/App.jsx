@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, lazy, Suspense } from 'react'
 import { signOut } from 'firebase/auth'
-import { doc, getDoc, onSnapshot, getDocs, collection, query, where, updateDoc } from 'firebase/firestore'
+import { doc, getDoc, onSnapshot, getDocs, collection, query, where, updateDoc, serverTimestamp } from 'firebase/firestore'
 import { auth, db } from './firebase'
 import { useUserData, hasUserProfilePhoto } from './useUserData'
 import QuickPhotoModal from './components/QuickPhotoModal'
@@ -40,6 +40,7 @@ const ShopPage = lazy(() => import('./pages/ShopPage'))
 import PwaInstallBanner from './components/PwaInstallBanner'
 import NotificationPermissionBanner from './components/NotificationPermissionBanner'
 import InAppCallManager from './components/InAppCallManager'
+import { reopenCommunicationForOrder, closeCommunicationForOrder } from './utils/activeContractGuard'
 import { sendBrowserNotification, playNotificationChime } from './utils/notifications'
 import logoBlanco from './assets/logo-blanco.png'
 import './App.css'
@@ -1212,16 +1213,24 @@ export default function App() {
             }
             updateDoc(doc(db, 'orders', id), {
               status: 'accepted',
+              acceptedAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
               ...(eta ? { estimatedTime: eta } : {}),
               ...(proCoords ? { proCoords } : {}),
             }).catch(() => {})
+            reopenCommunicationForOrder({
+              orderId: id,
+              clientId: detailsModalOrder?.clientId || null,
+              proId: detailsModalOrder?.proId || auth.currentUser?.uid || null,
+            })
             const acceptedOrder = { ...detailsModalOrder, status: 'accepted', ...(eta ? { estimatedTime: eta } : {}), ...(proCoords ? { proCoords } : {}) }
             setDetailsModalOrder(null)
             navigate('tracking', acceptedOrder)
           }}
           onDecline={(id) => {
             stopAlertSound()
-            updateDoc(doc(db, 'orders', id), { status: 'cancelled' })
+            updateDoc(doc(db, 'orders', id), { status: 'cancelled', cancelledAt: serverTimestamp(), updatedAt: serverTimestamp() }).catch(() => {})
+            closeCommunicationForOrder(detailsModalOrder)
             setDetailsModalOrder(null)
           }}
         />

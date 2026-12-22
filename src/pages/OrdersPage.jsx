@@ -10,7 +10,11 @@ import ReciboDigitalModal from '../components/ReciboDigitalModal'
 import MantenimientoPreventivoModal from '../components/MantenimientoPreventivoModal'
 import { BUSINESS_TYPES } from '../data/businessTypes'
 import { playNotificationChime } from '../utils/notifications'
-import { isOrderActiveForCommunication } from '../utils/activeContractGuard'
+import {
+  isOrderActiveForCommunication,
+  closeCommunicationForOrder,
+  reopenCommunicationForOrder,
+} from '../utils/activeContractGuard'
 import { startInAppCall } from '../utils/callBus'
 import { VideoCameraIcon, PhoneCallIcon } from '../components/CallIcons'
 
@@ -957,8 +961,15 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
       status: 'accepted',
       estimatedTime: eta || 15,
       acceptedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
       ...(proCoords ? { proCoords } : {}),
     }).catch(() => {})
+    const acceptedRef = detailsOrder || orders.find(x => x.id === id)
+    await reopenCommunicationForOrder({
+      orderId: id,
+      clientId: acceptedRef?.clientId || acceptedRef?.otherUid || null,
+      proId: acceptedRef?.proId || auth.currentUser?.uid || null,
+    })
     await deleteNotifsByOrderId(id, notifs)
     setDetailsOrder(null)
     if (detailsOrder) navigate('tracking', { ...detailsOrder, status: 'accepted', estimatedTime: eta || 15, ...(proCoords ? { proCoords } : {}) })
@@ -979,7 +990,10 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
       cancelReason: reason || null,
       cancelledBy: userRole === 'pro' ? 'pro' : 'client',
       cancelledAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
     }).catch(()=>{})
+    await closeCommunicationForOrder(o)
+    setChatTarget(prev => (prev && (prev.uid === o.clientId || prev.uid === o.proId || prev.uid === o.otherUid || prev.orderId === o.id)) ? null : prev)
     await deleteNotifsByOrderId(o.id, notifs)
     setCancelTarget(null)
   }
@@ -1027,7 +1041,16 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
   }
 
   const handlePaymentApprove = async (id) => {
-    await updateDoc(doc(db, 'orders', id), { paymentStatus:'approved', status:'done' }).catch(()=>{})
+    const targetOrder = verifyingOrder || [...orders, ...history].find(x => x.id === id)
+    await updateDoc(doc(db, 'orders', id), {
+      paymentStatus: 'approved',
+      status: 'done',
+      finishedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }).catch(()=>{})
+    if (targetOrder) {
+      await closeCommunicationForOrder({ ...targetOrder, proId: targetOrder.proId || auth.currentUser?.uid })
+    }
     setVerifyingOrder(null)
   }
 
@@ -1076,7 +1099,7 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
     }
   })
 
-  // Marcar trabajo como terminado + generar factura oficial y notificar al cliente
+  // Marcar trabajo como terminado + cerrar comunicación de inmediato + generar factura oficial y notificar al cliente
   const handleWorkDone = async (o) => {
     try {
       const invoiceNo = `LP-${o.id ? o.id.substring(0, 8).toUpperCase() : Math.floor(100000 + Math.random() * 900000)}`
@@ -1086,8 +1109,23 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
         status: 'done',
         invoiceNo: invoiceNo,
         invoiceDate: nowStr,
-        facturaGenerada: true
+        facturaGenerada: true,
+        finishedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
       })
+
+      // Deshabilitar de inmediato mensajes, audios, llamadas y videollamadas entre ambos
+      await closeCommunicationForOrder({
+        ...o,
+        proId: o.proId || auth.currentUser?.uid || null,
+      })
+
+      // Cerrar chat flotante si estaba abierto para este contrato
+      setChatTarget(prev => (
+        prev && (prev.uid === o.clientId || prev.uid === o.otherUid || prev.orderId === o.id)
+          ? null
+          : prev
+      ))
 
       if (o.clientId) {
         await addDoc(collection(db, 'notificaciones'), {
