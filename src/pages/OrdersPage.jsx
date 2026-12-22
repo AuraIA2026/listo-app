@@ -1429,15 +1429,42 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
         <>
           <button className="oc-btn track" onClick={()=>navigate('tracking',o)} style={{ width: '100%', marginBottom: 8, background: '#FFF3EC', color: '#F26000', border: '1px solid currentColor' }}>📍 {T.track}</button>
           {isProForOrder ? (
-            <WorkingTimer
-              startedAt={o.workingStartedAt || o.updatedAt || o.createdAt}
-              startedAtMs={o.workingStartedAtMs || null}
-              estimatedWorkMinutes={o.estimatedWorkMinutes || null}
-              estimatedWorkLabel={o.estimatedWorkLabel || null}
-              lang={lang}
-              isPro={true}
-              onFinish={() => setWorkDoneOrder(o)}
-            />
+            <>
+              <WorkingTimer
+                startedAt={o.workingStartedAt || o.updatedAt || o.createdAt}
+                startedAtMs={o.workingStartedAtMs || null}
+                estimatedWorkMinutes={o.estimatedWorkMinutes || null}
+                estimatedWorkLabel={o.estimatedWorkLabel || null}
+                lang={lang}
+                isPro={true}
+                onFinish={() => setWorkDoneOrder(o)}
+              />
+              <button
+                type="button"
+                className="oc-btn listo"
+                onClick={() => setWorkDoneOrder(o)}
+                style={{
+                  width: '100%',
+                  padding: '13px 16px',
+                  borderRadius: 14,
+                  background: 'linear-gradient(135deg, #10B981 0%, #059669 100%)',
+                  color: '#FFFFFF',
+                  border: 'none',
+                  fontWeight: 900,
+                  fontSize: 15,
+                  cursor: 'pointer',
+                  boxShadow: '0 6px 18px rgba(16, 185, 129, 0.35)',
+                  marginBottom: 8,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                }}
+              >
+                <span>✅</span>
+                <span>{lang === 'es' ? '¡Listo Patrón! · Trabajo finalizado' : 'Done Boss! · Job finished'}</span>
+              </button>
+            </>
           ) : (
             <WorkingTimer
               startedAt={o.workingStartedAt || o.updatedAt || o.createdAt}

@@ -16,7 +16,7 @@ import FloatingChat from '../components/FloatingChat'
 import ImprevistoModal from '../components/ImprevistoModal'
 import WorkDurationPicker from '../components/WorkDurationPicker'
 import { getGoogleCalendarUrl, downloadIcsFile } from '../utils/calendarUtils'
-import { isOrderActiveForCommunication } from '../utils/activeContractGuard'
+import { isOrderActiveForCommunication, closeCommunicationForOrder } from '../utils/activeContractGuard'
 import { startInAppCall } from '../utils/callBus'
 import { VideoCameraIcon, PhoneCallIcon } from '../components/CallIcons'
 import {
@@ -725,6 +725,8 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
   const [estimatedWorkMinutes, setEstimatedWorkMinutes] = useState(professional?.estimatedWorkMinutes || null)
   const [estimatedWorkLabel, setEstimatedWorkLabel] = useState(professional?.estimatedWorkLabel || null)
   const [showImprevistoModal, setShowImprevistoModal] = useState(false)
+  const [showWorkDoneModal, setShowWorkDoneModal]     = useState(false)
+  const [finishingWork, setFinishingWork]             = useState(false)
   const [expandedMap, setExpandedMap]                 = useState(false)
 
   // Sincronizar coordenadas en cuanto estén disponibles en props
@@ -1046,6 +1048,58 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
     setTimeout(() => navigate('orders'), 1200)
   }
 
+
+  const handleFinishWorkFromTracking = async () => {
+    if (!professional?.id || finishingWork) return
+    setFinishingWork(true)
+    try {
+      const invoiceNo = `LP-${professional.id.substring(0, 8).toUpperCase()}`
+      const nowStr = new Date().toISOString()
+
+      await updateDoc(doc(db, 'orders', professional.id), {
+        status: 'done',
+        invoiceNo,
+        invoiceDate: nowStr,
+        facturaGenerada: true,
+        finishedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+
+      await closeCommunicationForOrder({
+        ...professional,
+        id: professional.id,
+        clientId: orderClientId || professional?.clientId || null,
+        proId: orderProId || professional?.proId || auth.currentUser?.uid || null,
+      })
+
+      const targetClient = orderClientId || professional?.clientId
+      if (targetClient) {
+        const proDisplayName = professional?.proName || auth.currentUser?.displayName || 'El profesional'
+        await addDoc(collection(db, 'notificaciones'), {
+          userId:    targetClient,
+          orderId:   professional.id,
+          type:      'job_done',
+          title:     lang === 'es' ? '🎉 ¡Listo Patrón! Factura de Servicio' : '🎉 Done Boss! Service Invoice',
+          text:      lang === 'es'
+            ? `${proDisplayName} ha terminado el trabajo. Tu factura oficial Nº ${invoiceNo} ha sido generada por un monto de ${professional?.price || 'RD$0'}. ¡Toca aquí para ver tu factura y coordinar el pago!`
+            : `${proDisplayName} finished the job. Your official invoice Nº ${invoiceNo} has been generated.`,
+          read:      false,
+          icon:      '🧾',
+          invoiceNo,
+          createdAt: serverTimestamp(),
+        }).catch(() => {})
+      }
+
+      setShowChat(false)
+      setOrderStatus('done')
+      setWorkStatus('done')
+      setShowWorkDoneModal(false)
+    } catch (e) {
+      console.error('Error finalizando trabajo desde TrackingPage:', e)
+    } finally {
+      setFinishingWork(false)
+    }
+  }
 
   const handleDecline = () => {
     stopArrivingSound()
@@ -1543,14 +1597,44 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
               </div>
             )}
 
-            {/* ── Trabajando: pro ve info, usuario ve info ── */}
-            {workStatus==='working' && (
+            {/* ── Trabajando: botón ¡Listo Patrón! siempre disponible para el Pro aunque haya tiempo estimado ── */}
+            {workStatus==='working' && isOrderPro && (
+              <div style={{ marginTop: 14, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <button
+                  type="button"
+                  onClick={() => setShowWorkDoneModal(true)}
+                  style={{
+                    width: '100%',
+                    padding: '16px 18px',
+                    borderRadius: 16,
+                    border: 'none',
+                    background: 'linear-gradient(135deg, #F26000 0%, #EA580C 100%)',
+                    color: '#FFFFFF',
+                    fontWeight: 900,
+                    fontSize: 16.5,
+                    cursor: 'pointer',
+                    boxShadow: '0 8px 24px rgba(242, 96, 0, 0.42)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 8,
+                    letterSpacing: 0.3,
+                  }}
+                >
+                  <span>✅</span>
+                  <span>{lang === 'es' ? '¡Listo Patrón! · Trabajo finalizado' : 'Done Boss! · Job finished'}</span>
+                </button>
+                <p style={{ margin: 0, fontSize: 11.5, color: '#64748B', textAlign: 'center', fontWeight: 600 }}>
+                  {lang === 'es'
+                    ? 'Presiona este botón en cualquier momento al terminar el servicio.'
+                    : 'Press this button anytime once you finish the service.'}
+                </p>
+              </div>
+            )}
+            {workStatus==='working' && !isOrderPro && (
               <div className="tracking-info-box" style={{ background:'#F0FDF4', padding:16, borderRadius:12, textAlign:'center', border:'1px dashed #34D399' }}>
                 <p style={{ margin:0, fontSize:14, color:'#065F46', fontWeight:700 }}>
-                  {isOrderPro
-                    ? (lang==='es'?'🔧 Cuando termines ve a Pedidos → Ver orden activa → ¡Listo Patrón!':'🔧 When done go to Orders → View active order → Done Boss!')
-                    : (lang==='es'?'🔧 El profesional está trabajando. Te notificaremos cuando termine.':'🔧 Professional is working. We will notify you when done.')
-                  }
+                  {lang==='es'?'🔧 El profesional está trabajando. Te notificaremos cuando termine.':'🔧 Professional is working. We will notify you when done.'}
                 </p>
               </div>
             )}
@@ -1592,6 +1676,104 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
           onClose={() => setShowChat(false)}
           zIndex={5000}
         />
+      )}
+
+      {showWorkDoneModal && isOrderPro && (
+        <div
+          onClick={() => !finishingWork && setShowWorkDoneModal(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(15, 23, 42, 0.68)',
+            zIndex: 1000000,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 20,
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              background: '#FFFFFF',
+              borderRadius: 24,
+              padding: '28px 22px 22px',
+              width: '100%',
+              maxWidth: 380,
+              textAlign: 'center',
+              boxShadow: '0 24px 60px rgba(0,0,0,0.35)',
+              position: 'relative',
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => !finishingWork && setShowWorkDoneModal(false)}
+              style={{
+                position: 'absolute',
+                top: 14,
+                right: 14,
+                width: 32,
+                height: 32,
+                borderRadius: '50%',
+                border: 'none',
+                background: '#F1F5F9',
+                color: '#475569',
+                fontWeight: 800,
+                cursor: 'pointer',
+              }}
+            >
+              ✕
+            </button>
+            <div style={{ fontSize: 54, marginBottom: 10 }}>🔧</div>
+            <h3 style={{ fontSize: 20, fontWeight: 900, color: '#1A1A2E', margin: '0 0 6px' }}>
+              {lang === 'es' ? '¿Terminaste el trabajo?' : 'Did you finish the job?'}
+            </h3>
+            <p style={{ fontSize: 13.5, color: '#475569', margin: '0 0 6px', fontWeight: 700 }}>{pro.name}</p>
+            <p style={{ fontSize: 12, color: '#64748B', margin: '0 0 22px', lineHeight: 1.45 }}>
+              {lang === 'es'
+                ? 'Al confirmar se cerrará el contrato, se enviará la factura al cliente y se deshabilitarán los mensajes, audios y llamadas.'
+                : 'Confirming will close the contract, send the invoice to the client, and disable messages, audio and calls.'}
+            </p>
+            <button
+              type="button"
+              disabled={finishingWork}
+              onClick={handleFinishWorkFromTracking}
+              style={{
+                width: '100%',
+                padding: 16,
+                borderRadius: 14,
+                background: 'linear-gradient(135deg, #F26000, #EA580C)',
+                color: '#FFFFFF',
+                border: 'none',
+                fontWeight: 900,
+                fontSize: 17,
+                cursor: finishingWork ? 'wait' : 'pointer',
+                boxShadow: '0 6px 20px rgba(242,96,0,0.38)',
+                marginBottom: 10,
+              }}
+            >
+              {finishingWork ? '...' : `✅ ${lang === 'es' ? '¡Listo Patrón!' : 'Done Boss!'}`}
+            </button>
+            <button
+              type="button"
+              disabled={finishingWork}
+              onClick={() => setShowWorkDoneModal(false)}
+              style={{
+                width: '100%',
+                padding: 13,
+                borderRadius: 14,
+                background: '#F1F5F9',
+                border: 'none',
+                color: '#475569',
+                fontWeight: 700,
+                fontSize: 14,
+                cursor: 'pointer',
+              }}
+            >
+              {lang === 'es' ? 'Seguir trabajando' : 'Keep working'}
+            </button>
+          </div>
+        </div>
       )}
 
       {showImprevistoModal && (
