@@ -349,10 +349,11 @@ export function VoiceRecorderControl({
         try {
           let audioUrl = null
           try {
-            const ext = extFromMime(finalMime)
+            const baseMime = (finalMime || 'audio/webm').split(';')[0].trim()
+            const ext = extFromMime(baseMime)
             const fileName = `voice_${Date.now()}_${uid || 'u'}.${ext}`
             const storageRef = ref(storage, `chat_audios/${chatId}/${fileName}`)
-            await uploadBytes(storageRef, blob, { contentType: finalMime })
+            await uploadBytes(storageRef, blob, { contentType: baseMime })
             audioUrl = await getDownloadURL(storageRef)
           } catch (storageErr) {
             console.warn('Fallback inline para nota de voz:', storageErr?.message || storageErr)

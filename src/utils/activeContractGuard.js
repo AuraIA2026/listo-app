@@ -5,7 +5,7 @@
 // Mientras esté 'pending' (sin aceptar) o cuando pase a 'done' (Trabajo Finalizado) / 'cancelled',
 // la comunicación se desactiva inmediatamente hasta que haya un nuevo contrato aceptado.
 
-import { collection, query, where, getDocs, onSnapshot } from 'firebase/firestore'
+import { collection, query, where, getDocs, onSnapshot, doc } from 'firebase/firestore'
 import { db } from '../firebase'
 
 export const ACTIVE_SERVICE_STATUSES = [
@@ -144,7 +144,8 @@ export function subscribeActiveContract(uid1, uid2, callback) {
   let ready2 = false
 
   const emit = () => {
-    if (!ready1 && !ready2) return
+    // Esperar a que AMBAS consultas (como cliente y como profesional) respondan antes de emitir
+    if (!ready1 || !ready2) return
     const merged = new Map([...map1, ...map2])
     callback(summarizeOrders(Array.from(merged.values())))
   }
@@ -186,4 +187,25 @@ export function subscribeActiveContract(uid1, uid2, callback) {
     unsub1()
     unsub2()
   }
+}
+
+/**
+ * Suscripción directa a una orden específica por ID (ideal durante una llamada activa).
+ * Solo dispara onClosed() cuando la orden realmente pasa a un estado cerrado (done / cancelled).
+ */
+export function subscribeOrderActive(orderId, callback) {
+  if (!orderId) return () => {}
+  return onSnapshot(
+    doc(db, 'orders', orderId),
+    (snap) => {
+      if (!snap.exists()) return
+      const data = { id: snap.id, ...snap.data() }
+      callback({
+        hasActiveContract: isOrderActiveForCommunication(data),
+        activeOrder: data,
+        loading: false,
+      })
+    },
+    () => {}
+  )
 }

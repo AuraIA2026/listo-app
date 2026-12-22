@@ -4,7 +4,7 @@ import {
   query, where, serverTimestamp, getDoc
 } from 'firebase/firestore'
 import { auth, db } from '../firebase'
-import { checkActiveContract, subscribeActiveContract } from '../utils/activeContractGuard'
+import { checkActiveContract, subscribeActiveContract, subscribeOrderActive } from '../utils/activeContractGuard'
 
 const ICE_SERVERS = {
   iceServers: [
@@ -111,12 +111,14 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
   const unsubCandidatesRef = useRef(null)
   const unsubContractRef = useRef(null)
   const ringTimeoutRef = useRef(null)
+  const disconnectTimerRef = useRef(null)
   const callTimerRef = useRef(null)
   const ringtoneRef = useRef(null)
   const pendingIceRef = useRef([])
   const activeCallRef = useRef(null)
   const elapsedRef = useRef(0)
   const handledIncomingIdsRef = useRef(new Set())
+  const cleanupCallRef = useRef(null)
 
   const showToast = useCallback((msg) => {
     setToast(msg)
@@ -192,6 +194,7 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
   const cleanupCall = useCallback((notice = null) => {
     stopRingtone()
     if (ringTimeoutRef.current) { clearTimeout(ringTimeoutRef.current); ringTimeoutRef.current = null }
+    if (disconnectTimerRef.current) { clearTimeout(disconnectTimerRef.current); disconnectTimerRef.current = null }
     if (callTimerRef.current) { clearInterval(callTimerRef.current); callTimerRef.current = null }
     if (unsubCallDocRef.current) { unsubCallDocRef.current(); unsubCallDocRef.current = null }
     if (unsubCandidatesRef.current) { unsubCandidatesRef.current(); unsubCandidatesRef.current = null }
@@ -250,25 +253,27 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
   // Suscripción en vivo al contrato activo durante una llamada:
   // En cuanto el profesional presione "Trabajo Finalizado" (status = 'done'),
   // la llamada se desconecta automáticamente.
-  const watchContractDuringCall = useCallback((remoteUid, bypass = false) => {
+  const watchContractDuringCall = useCallback((remoteUid, orderId = null, bypass = false) => {
     if (bypass || !me?.uid || !remoteUid) return
     if (unsubContractRef.current) { unsubContractRef.current(); unsubContractRef.current = null }
-    let sawInitial = false
-    unsubContractRef.current = subscribeActiveContract(me.uid, remoteUid, (res) => {
+
+    const handleStatus = (res) => {
       if (res.loading) return
-      if (!res.hasActiveContract) {
-        if (activeCallRef.current) {
-          endActiveCall(
-            'work_done',
-            lang === 'es'
-              ? '🔒 Trabajo finalizado: la llamada se desactivó hasta un próximo contrato.'
-              : '🔒 Job finished: call ended until a new contract is active.'
-          )
-        }
+      if (!res.hasActiveContract && activeCallRef.current) {
+        endActiveCall(
+          'work_done',
+          lang === 'es'
+            ? '🔒 Trabajo finalizado: la llamada se desactivó hasta un próximo contrato.'
+            : '🔒 Job finished: call ended until a new contract is active.'
+        )
       }
-      sawInitial = true
-    })
-    void sawInitial
+    }
+
+    if (orderId) {
+      unsubContractRef.current = subscribeOrderActive(orderId, handleStatus)
+    } else {
+      unsubContractRef.current = subscribeActiveContract(me.uid, remoteUid, handleStatus)
+    }
   }, [me?.uid, endActiveCall, lang])
 
   const drainPendingIce = async (pc) => {
@@ -362,15 +367,30 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
       localStream.getTracks().forEach(track => pc.addTrack(track, localStream))
 
       pc.ontrack = (event) => {
-        event.streams[0]?.getTracks().forEach(track => remoteStream.addTrack(track))
+        if (event.streams && event.streams[0]) {
+          event.streams[0].getTracks().forEach(track => {
+            if (!remoteStream.getTracks().some(t => t.id === track.id)) remoteStream.addTrack(track)
+          })
+        } else if (event.track) {
+          if (!remoteStream.getTracks().some(t => t.id === event.track.id)) remoteStream.addTrack(event.track)
+        }
         attachMediaElements()
       }
 
       pc.onconnectionstatechange = () => {
-        if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+        if (pc.connectionState === 'connected') {
+          if (disconnectTimerRef.current) { clearTimeout(disconnectTimerRef.current); disconnectTimerRef.current = null }
+        } else if (pc.connectionState === 'failed') {
           if (activeCallRef.current) {
-            endActiveCall('ended', lang === 'es' ? 'La llamada se desconectó.' : 'Call disconnected.')
+            endActiveCall('ended', lang === 'es' ? 'La llamada se desconectó por red.' : 'Call disconnected.')
           }
+        } else if (pc.connectionState === 'disconnected') {
+          if (disconnectTimerRef.current) clearTimeout(disconnectTimerRef.current)
+          disconnectTimerRef.current = setTimeout(() => {
+            if (pcRef.current && (pcRef.current.connectionState === 'disconnected' || pcRef.current.connectionState === 'failed') && activeCallRef.current) {
+              endActiveCall('ended', lang === 'es' ? 'La llamada se desconectó.' : 'Call disconnected.')
+            }
+          }, 9000)
         }
       }
 
@@ -393,10 +413,18 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
       setCallState(info)
       attachMediaElements()
 
+      // Bufferizar ICE candidates hasta que exista el documento calls/{callId} en Firestore
       const callerCandidatesCol = collection(db, 'calls', callId, 'callerCandidates')
+      let callDocCreated = false
+      const localIceQueue = []
       pc.onicecandidate = (event) => {
         if (event.candidate) {
-          addDoc(callerCandidatesCol, event.candidate.toJSON()).catch(() => {})
+          const json = event.candidate.toJSON()
+          if (callDocCreated) {
+            addDoc(callerCandidatesCol, json).catch(() => {})
+          } else {
+            localIceQueue.push(json)
+          }
         }
       }
 
@@ -412,14 +440,21 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
         calleePhoto: targetPhoto || null,
         type: callType,
         orderId: resolvedOrderId || null,
+        isAdminCall: Boolean(bypassContractCheck),
         status: 'ringing',
         offer: { type: offer.type, sdp: offer.sdp },
         createdAt: serverTimestamp(),
         createdAtMs: Date.now(),
       })
 
+      callDocCreated = true
+      while (localIceQueue.length > 0) {
+        const cand = localIceQueue.shift()
+        addDoc(callerCandidatesCol, cand).catch(() => {})
+      }
+
       // Vigilar si el trabajo finaliza durante la llamada
-      watchContractDuringCall(targetUid, bypassContractCheck)
+      watchContractDuringCall(targetUid, resolvedOrderId, bypassContractCheck)
 
       // Tono de espera suave
       ringtoneRef.current = createRingtonePlayer()
@@ -514,8 +549,16 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
     }
 
     try {
+      const pc = new RTCPeerConnection(ICE_SERVERS)
+      const remoteStream = new MediaStream()
+      localStreamRef.current = localStream
+      remoteStreamRef.current = remoteStream
+      pcRef.current = pc
+      pendingIceRef.current = []
+
       activeCallRef.current = { ...info, status: 'connecting' }
       setCallState(prev => (prev ? { ...prev, status: 'connecting' } : prev))
+      attachMediaElements()
 
       const callRef = doc(db, 'calls', info.callId)
       const snap = await getDoc(callRef)
@@ -525,24 +568,32 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
         return
       }
 
-      const pc = new RTCPeerConnection(ICE_SERVERS)
-      const remoteStream = new MediaStream()
-      localStreamRef.current = localStream
-      remoteStreamRef.current = remoteStream
-      pcRef.current = pc
-      pendingIceRef.current = []
-
       localStream.getTracks().forEach(track => pc.addTrack(track, localStream))
       pc.ontrack = (event) => {
-        event.streams[0]?.getTracks().forEach(track => remoteStream.addTrack(track))
+        if (event.streams && event.streams[0]) {
+          event.streams[0].getTracks().forEach(track => {
+            if (!remoteStream.getTracks().some(t => t.id === track.id)) remoteStream.addTrack(track)
+          })
+        } else if (event.track) {
+          if (!remoteStream.getTracks().some(t => t.id === event.track.id)) remoteStream.addTrack(event.track)
+        }
         attachMediaElements()
       }
 
       pc.onconnectionstatechange = () => {
-        if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+        if (pc.connectionState === 'connected') {
+          if (disconnectTimerRef.current) { clearTimeout(disconnectTimerRef.current); disconnectTimerRef.current = null }
+        } else if (pc.connectionState === 'failed') {
           if (activeCallRef.current) {
-            endActiveCall('ended', lang === 'es' ? 'La llamada se desconectó.' : 'Call disconnected.')
+            endActiveCall('ended', lang === 'es' ? 'La llamada se desconectó por red.' : 'Call disconnected.')
           }
+        } else if (pc.connectionState === 'disconnected') {
+          if (disconnectTimerRef.current) clearTimeout(disconnectTimerRef.current)
+          disconnectTimerRef.current = setTimeout(() => {
+            if (pcRef.current && (pcRef.current.connectionState === 'disconnected' || pcRef.current.connectionState === 'failed') && activeCallRef.current) {
+              endActiveCall('ended', lang === 'es' ? 'La llamada se desconectó.' : 'Call disconnected.')
+            }
+          }, 9000)
         }
       }
 
@@ -658,6 +709,7 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
           return
         }
 
+        const isAdminCall = Boolean(d.isAdminCall)
         const incomingInfo = {
           callId,
           role: 'callee',
@@ -667,7 +719,7 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
           remoteName: d.callerName || 'Usuario',
           remotePhoto: d.callerPhoto || null,
           orderId: d.orderId || null,
-          bypassContractCheck: false,
+          bypassContractCheck: isAdminCall,
         }
         activeCallRef.current = incomingInfo
         setCallState(incomingInfo)
@@ -676,8 +728,8 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
         ringtoneRef.current = createRingtonePlayer()
         ringtoneRef.current.start()
 
-        // Vigilar que el contrato siga activo
-        watchContractDuringCall(d.callerId, false)
+        // Vigilar que el contrato siga activo (usando orderId exacto si viene en la llamada)
+        watchContractDuringCall(d.callerId, d.orderId || null, isAdminCall)
 
         // Escuchar si el llamante cancela antes de contestar
         unsubCallDocRef.current = onSnapshot(doc(db, 'calls', callId), (cSnap) => {
@@ -702,10 +754,13 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
     }
   }, [me?.uid, watchContractDuringCall, cleanupCall, lang])
 
-  // Limpieza al desmontar
+  // Limpieza solo al desmontar realmente el componente
+  cleanupCallRef.current = cleanupCall
   useEffect(() => {
-    return () => cleanupCall(null)
-  }, [cleanupCall])
+    return () => {
+      if (cleanupCallRef.current) cleanupCallRef.current(null)
+    }
+  }, [])
 
   if (!callState && !toast) return null
 
