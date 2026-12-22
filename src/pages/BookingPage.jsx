@@ -70,6 +70,31 @@ export default function BookingPage({ lang = 'es', navigate, professional, userD
   // Radar Booking state
   const [confirmedOrder, setConfirmedOrder] = useState(null)
 
+  // Capturar GPS real del cliente automáticamente al entrar a BookingPage para que el mapa de seguimiento siempre tenga su ubicación real
+  useEffect(() => {
+    if (addressCoords || !navigator.geolocation) return
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        const { latitude, longitude } = position.coords
+        setAddressCoords(prev => prev || { lat: latitude, lng: longitude })
+        setMapCenter(prev => prev || [latitude, longitude])
+      },
+      () => {
+        // Fallback de baja precisión si falla en interiores
+        navigator.geolocation.getCurrentPosition(
+          (position) => {
+            const { latitude, longitude } = position.coords
+            setAddressCoords(prev => prev || { lat: latitude, lng: longitude })
+            setMapCenter(prev => prev || [latitude, longitude])
+          },
+          () => {},
+          { enableHighAccuracy: false, timeout: 12000, maximumAge: 60000 }
+        )
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 15000 }
+    )
+  }, []) // eslint-disable-line
+
   useEffect(() => {
     if (showMap && !addressCoords && navigator.geolocation) {
       setMapLoading(true)
@@ -86,10 +111,10 @@ export default function BookingPage({ lang = 'es', navigate, professional, userD
           } catch (err) { console.error('Error reverse geocoding', err) }
         },
         () => { setMapCenter([18.7357, -70.1627]); setMapLoading(false) },
-        { enableHighAccuracy: true }
+        { enableHighAccuracy: true, timeout: 12000 }
       )
     } else if (showMap && !mapCenter) {
-      setMapCenter([18.7357, -70.1627])
+      setMapCenter(addressCoords ? [addressCoords.lat, addressCoords.lng] : [18.7357, -70.1627])
     }
   }, [showMap]) // eslint-disable-line
 
