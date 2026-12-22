@@ -562,14 +562,23 @@ export default function App() {
   }, []);
 
   // ─── AUDIO ───────────────────────────────────────────────────────────────
+  // Sonido de NUEVO CONTRATO (exclusivo para alertas de contrato al profesional)
   const startAlertSound = () => {
     if (isPlayingRef.current) return
     try {
-      playNotificationChime('order')
-      const selectedSound = localStorage.getItem('listo_sound_order') || 'new_contract_v3'
-      const audio = new Audio(`/audio/${selectedSound}.mp3`)
-      audio.volume = 0.7; audio.loop = true
-      audio.play().catch(() => { })
+      const selectedSound = localStorage.getItem('listo_sound_order') || 'notification_v3'
+      if (selectedSound === 'silencio' || selectedSound === 'none' || selectedSound === 'off') return
+      if (selectedSound.startsWith('synth_')) {
+        playNotificationChime('order')
+        isPlayingRef.current = true
+        return
+      }
+      const audioUrl = selectedSound === 'intro_app2'
+        ? 'https://listopatron.vercel.app/audio/intro_app2.mp3'
+        : `/audio/${selectedSound}.mp3`
+      const audio = new Audio(audioUrl)
+      audio.volume = 0.78; audio.loop = true
+      audio.play().catch(() => { playNotificationChime('order') })
       alertAudioRef.current = audio; isPlayingRef.current = true
     } catch (e) { }
   }
@@ -581,23 +590,16 @@ export default function App() {
     } catch (e) { }
     isPlayingRef.current = false; alertActiveRef.current = false
   }
+  // Trabajo finalizado: un solo tono limpio de finalización (sin voz de nuevo contrato)
   const playJobDoneSound = () => {
     try {
       playNotificationChime('done')
-      const selectedSound = localStorage.getItem('listo_sound_notif') || 'notification_v3'
-      const audio = new Audio(`/audio/${selectedSound}.mp3`)
-      audio.volume = 0.8; audio.loop = false; audio.play().catch(() => { })
-      setTimeout(() => { try { audio.pause(); audio.currentTime = 0 } catch (e) { } }, 5000)
     } catch (e) { }
   }
+  // Mensajes de chat: SOLO el primer tono limpio (sin el audio de "Tienes un nuevo contrato")
   const playMsgSound = () => {
     try {
       playNotificationChime('msg')
-      const selectedSound = localStorage.getItem('listo_sound_notif') || 'notification_v3'
-      const audio = new Audio(`/audio/${selectedSound}.mp3`)
-      audio.volume = 0.6; audio.loop = false
-      audio.play().catch(() => { })
-      setTimeout(() => { try { audio.pause(); audio.currentTime = 0 } catch (e) { } }, 2000)
     } catch (e) { }
   }
 
@@ -726,7 +728,8 @@ export default function App() {
             body: lastMsg.text || 'Tienes un nuevo mensaje en Listo Patrón',
             icon: senderPhoto || '/logo-mamey.png',
             badge: '/logo-mamey.png',
-            url: '/orders'
+            url: '/orders',
+            silentAudio: true,
           })
         })
         unsubMap.set(chatId, unsubMsg)
@@ -760,7 +763,8 @@ export default function App() {
         setJobDoneAlert({ notifId: docSnap.id, orderId: d.orderId || null, title: d.title, text: d.text })
         sendBrowserNotification(d.title || '🎉 ¡Trabajo Terminado!', {
           body: d.text || 'El profesional ha completado el servicio.',
-          url: '/orders'
+          url: '/orders',
+          silentAudio: true,
         })
       })
     })
@@ -791,7 +795,8 @@ export default function App() {
         sendBrowserNotification(toShow.title || '🔔 Notificación de Listo Patrón', {
           body: toShow.text || 'Tienes una nueva notificación.',
           soundType: 'system',
-          url: '/notificaciones'
+          url: '/notificaciones',
+          silentAudio: true,
         })
       }
     })
@@ -891,7 +896,9 @@ export default function App() {
                 alertActiveRef.current = true; startAlertSound(); setAlertOrder(newest)
                 sendBrowserNotification('🚨 NUEVA SOLICITUD DE TRABAJO', {
                   body: `${newest.pro} te ha solicitado para ${newest.specialty}.`,
-                  url: '/orders'
+                  url: '/orders',
+                  soundType: 'order',
+                  silentAudio: true,
                 })
                 const nextSet = new Set(prev); nextSet.add(newest.id); return nextSet
               }

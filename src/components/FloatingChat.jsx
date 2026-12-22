@@ -12,15 +12,10 @@ import { startInAppCall } from '../utils/callBus'
 import { AudioMessageBubble, VoiceRecorderControl } from './VoiceNoteControls'
 import { VideoCameraIcon, PhoneCallIcon } from './CallIcons'
 
+// Mensajes: SOLO el primer sonido limpio (sin el audio de "Tienes un nuevo contrato")
 const playChatMsgSound = () => {
   try {
     playNotificationChime('msg')
-    const selectedSound = localStorage.getItem('listo_sound_notif') || 'notification_v3'
-    const audio = new Audio(`/audio/${selectedSound}.mp3`)
-    audio.volume = 0.5
-    audio.loop = false
-    audio.play().catch(() => {})
-    setTimeout(() => { try { audio.pause(); audio.currentTime = 0 } catch (_) {} }, 1500)
   } catch (_) {}
 }
 

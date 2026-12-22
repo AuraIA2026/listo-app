@@ -111,11 +111,32 @@ export const playSynthesizedTone = (type = 'msg') => {
   }
 };
 
+// Audios reservados EXCLUSIVAMENTE para notificaciones de nuevo contrato (nunca para mensajes de chat)
+export const CONTRACT_ONLY_AUDIO_IDS = new Set([
+  'notification_v3',
+  'notification',
+  'new_contract_v3',
+  'new_contract',
+  'nuevo_contrato_custom',
+  'nuevo_contrato_custom2',
+]);
+
+const lastChimeAtByCategory = new Map();
+
 /**
- * Reproduce el sonido de alerta según la categoría configurada por el usuario
+ * Reproduce el sonido de alerta según la categoría configurada por el usuario.
+ * Reproduce SIEMPRE un solo sonido (sin duplicar ni mezclar dos tonos).
  * Categorías: 'order' | 'msg' | 'system' | 'done' | 'app'
  */
 export const playNotificationChime = (category = 'msg') => {
+  // Evitar doble sonido si dos listeners disparan al mismo tiempo (< 700ms)
+  const nowMs = Date.now();
+  const prevMs = lastChimeAtByCategory.get(category) || 0;
+  if (nowMs - prevMs < 700) {
+    return;
+  }
+  lastChimeAtByCategory.set(category, nowMs);
+
   const keyMap = {
     order: 'listo_sound_order',
     msg: 'listo_sound_msg',
@@ -124,8 +145,13 @@ export const playNotificationChime = (category = 'msg') => {
     app: 'listo_sound_app',
   };
 
-  const storageKey = keyMap[category] || 'listo_sound_notif';
-  const pref = typeof window !== 'undefined' ? (localStorage.getItem(storageKey) || localStorage.getItem('listo_sound_notif')) : null;
+  const storageKey = keyMap[category] || 'listo_sound_msg';
+  let pref = typeof window !== 'undefined' ? localStorage.getItem(storageKey) : null;
+
+  // Nunca permitir que el audio de "Tienes un nuevo contrato" suene en mensajes o alertas no-contrato
+  if (category !== 'order' && pref && CONTRACT_ONLY_AUDIO_IDS.has(pref)) {
+    pref = null;
+  }
 
   // Si el usuario silenció esta categoría específica
   if (pref === 'silencio' || pref === 'none' || pref === 'off') {
@@ -138,7 +164,7 @@ export const playNotificationChime = (category = 'msg') => {
       if (category === 'order') {
         navigator.vibrate([200, 100, 200, 100, 300]);
       } else {
-        navigator.vibrate([150, 70, 150]);
+        navigator.vibrate([120, 60, 120]);
       }
     }
   } catch (e) { }
@@ -149,12 +175,12 @@ export const playNotificationChime = (category = 'msg') => {
     return;
   }
 
-  // 3. Si el usuario eligió un archivo de audio específico en disco
+  // 3. Si el usuario eligió un archivo de audio específico válido para esta categoría
   if (pref && !pref.startsWith('synth_')) {
     try {
       const audioUrl = pref === 'intro_app2' ? 'https://listopatron.vercel.app/audio/intro_app2.mp3' : `/audio/${pref}.mp3`;
       const audio = new Audio(audioUrl);
-      audio.volume = category === 'order' ? 0.75 : 0.6;
+      audio.volume = category === 'order' ? 0.78 : 0.6;
       audio.play().catch(() => {
         playSynthesizedTone(category === 'order' ? 'order' : (category === 'done' ? 'done' : 'msg'));
       });
@@ -162,16 +188,27 @@ export const playNotificationChime = (category = 'msg') => {
     } catch (e) { }
   }
 
-  // 4. Default inteligente: sintetizador nativo + audio por defecto
-  const defaultSynth = category === 'order' ? 'order' : (category === 'done' ? 'done' : 'msg');
-  playSynthesizedTone(defaultSynth);
+  // 4. Defaults limpios (UN SOLO sonido por categoría):
+  // - 'order' (Nuevo contrato): reproduce el audio de nuevo contrato ("Tienes un nuevo contrato")
+  // - 'msg' (Mensajes): SOLO el primer tono limpio (chime corto D5 -> A5)
+  // - 'done' (Trabajo finalizado): fanfarria corta de victoria
+  // - 'system': doble tono de sistema
+  if (category === 'order') {
+    try {
+      const audio = new Audio('/audio/notification_v3.mp3');
+      audio.volume = 0.78;
+      audio.play().catch(() => {
+        playSynthesizedTone('order');
+      });
+      return;
+    } catch (e) {
+      playSynthesizedTone('order');
+      return;
+    }
+  }
 
-  try {
-    const defaultFile = category === 'order' ? 'new_contract_v3' : 'notification_v3';
-    const audio = new Audio(`/audio/${defaultFile}.mp3`);
-    audio.volume = category === 'order' ? 0.75 : 0.6;
-    audio.play().catch(() => { });
-  } catch (e) { }
+  const defaultSynth = category === 'done' ? 'done' : (category === 'system' ? 'alert' : 'msg');
+  playSynthesizedTone(defaultSynth);
 };
 
 /**
@@ -217,8 +254,10 @@ export const requestNotificationPermission = async () => {
  * Envía una notificación emergente push al navegador / PWA
  */
 export const sendBrowserNotification = async (title, options = {}) => {
-  // Alerta auditiva y háptica
-  playNotificationChime(options.soundType || (options.type === 'order' ? 'order' : 'msg'));
+  // Alerta auditiva y háptica (omitir si el llamador ya reprodujo el sonido)
+  if (!options.silentAudio) {
+    playNotificationChime(options.soundType || (options.type === 'order' ? 'order' : 'msg'));
+  }
 
   if (typeof window === 'undefined' || !('Notification' in window) || Notification.permission !== 'granted') {
     return;

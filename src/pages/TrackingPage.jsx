@@ -17,6 +17,7 @@ import ImprevistoModal from '../components/ImprevistoModal'
 import WorkDurationPicker from '../components/WorkDurationPicker'
 import { getGoogleCalendarUrl, downloadIcsFile } from '../utils/calendarUtils'
 import { isOrderActiveForCommunication, closeCommunicationForOrder } from '../utils/activeContractGuard'
+import { playNotificationChime } from '../utils/notifications'
 import { startInAppCall } from '../utils/callBus'
 import { VideoCameraIcon, PhoneCallIcon } from '../components/CallIcons'
 import {
@@ -141,11 +142,7 @@ const getChatId = (uid1, uid2) => uid1 < uid2 ? `${uid1}_${uid2}` : `${uid2}_${u
 
 const playChatMsgSound = () => {
   try {
-    const selectedSound = localStorage.getItem('listo_sound_notif') || 'notification_v3';
-    const audio = new Audio(`/audio/${selectedSound}.mp3`)
-    audio.volume = 0.5; audio.loop = false
-    audio.play().catch(() => {})
-    setTimeout(() => { try { audio.pause(); audio.currentTime = 0 } catch(e) {} }, 1500)
+    playNotificationChime('msg')
   } catch(e) {}
 }
 
@@ -752,17 +749,16 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
     if (arrivingSoundPlayed.current) return
     arrivingSoundPlayed.current = true
     try {
-      const selectedSound = localStorage.getItem('listo_sound_notif') || 'notification_v3';
-      const audio = new Audio(`/audio/${selectedSound}.mp3`)
-      audio.volume = 0.7; audio.loop = true
-      audio.play().catch(() => {})
-      arrivingAudioRef.current = audio
-      arrivingTimerRef.current = setTimeout(() => stopArrivingSound(), 30000)
+      playNotificationChime('system')
+      arrivingAudioRef.current = setInterval(() => {
+        playNotificationChime('system')
+      }, 4500)
+      arrivingTimerRef.current = setTimeout(() => stopArrivingSound(), 25000)
     } catch (e) {}
   }
   const stopArrivingSound = () => {
     if (arrivingTimerRef.current) { clearTimeout(arrivingTimerRef.current); arrivingTimerRef.current = null }
-    if (arrivingAudioRef.current) { arrivingAudioRef.current.pause(); arrivingAudioRef.current.currentTime = 0; arrivingAudioRef.current = null }
+    if (arrivingAudioRef.current) { clearInterval(arrivingAudioRef.current); arrivingAudioRef.current = null }
   }
   useEffect(() => { return () => stopArrivingSound() }, [])
 

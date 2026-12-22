@@ -365,11 +365,13 @@ function PersonalizarScreen({ lang, onBack }) {
   const [savedToast, setSavedToast] = useState('')
 
   const [soundOrder, setSoundOrder] = useState(
-    () => localStorage.getItem('listo_sound_order') || 'new_contract_v3'
+    () => localStorage.getItem('listo_sound_order') || 'notification_v3'
   )
-  const [soundMsg, setSoundMsg] = useState(
-    () => localStorage.getItem('listo_sound_msg') || localStorage.getItem('listo_sound_notif') || 'notification_v3'
-  )
+  const [soundMsg, setSoundMsg] = useState(() => {
+    const saved = localStorage.getItem('listo_sound_msg')
+    const contractOnly = ['notification_v3', 'notification', 'new_contract_v3', 'new_contract', 'nuevo_contrato_custom', 'nuevo_contrato_custom2']
+    return (!saved || contractOnly.includes(saved)) ? 'synth_msg' : saved
+  })
   const [soundSystem, setSoundSystem] = useState(
     () => localStorage.getItem('listo_sound_system') || 'Untitled (1)'
   )
@@ -430,7 +432,8 @@ function PersonalizarScreen({ lang, onBack }) {
   }, [])
 
   const orderOptions = [
-    { value: 'new_contract_v3', label: lang === 'es' ? 'Burbuja Mágica (Por defecto)' : 'Magic Bubble (Default)', desc: lang === 'es' ? 'Tono alegre y vibrante' : 'Vibrant cheerful tone' },
+    { value: 'notification_v3', label: lang === 'es' ? '🎤 Voz: Tienes un nuevo contrato (Por defecto)' : '🎤 Voice: New Contract (Default)', desc: lang === 'es' ? 'Aviso hablado exclusivo para nuevos contratos' : 'Spoken alert exclusively for new contracts' },
+    { value: 'new_contract_v3', label: lang === 'es' ? 'Burbuja Mágica' : 'Magic Bubble', desc: lang === 'es' ? 'Tono alegre y vibrante' : 'Vibrant cheerful tone' },
     { value: 'synth_order', label: lang === 'es' ? '⚡ Arpegio Mayor Listo (Web Audio)' : '⚡ Major Arpeggio Listo', desc: lang === 'es' ? 'Campana de 3 notas armoniosas' : '3-tone harmonious bell' },
     { value: 'nuevo_contrato_custom', label: lang === 'es' ? 'Pedidos Listo Express' : 'Pedidos Listo Express', desc: lang === 'es' ? 'Tono especial de pedidos' : 'Special order chime' },
     { value: 'new_contract', label: lang === 'es' ? 'Contrato Clásico' : 'Classic Contract', desc: lang === 'es' ? 'Sonido formal de servicio' : 'Formal service chime' },
@@ -439,19 +442,14 @@ function PersonalizarScreen({ lang, onBack }) {
   ]
 
   const msgOptions = [
-    { value: 'notification_v3', label: lang === 'es' ? 'Burbuja Pop (Por defecto)' : 'Bubble Pop (Default)', desc: lang === 'es' ? 'Tono corto estilo burbuja' : 'Short bubble chime' },
-    { value: 'synth_msg', label: lang === 'es' ? '⚡ Chime Armónico Listo (Web Audio)' : '⚡ Harmonic Chime Listo', desc: lang === 'es' ? 'Doble campana suave' : 'Soft double bell' },
-    { value: 'notification', label: lang === 'es' ? 'Tono Corto' : 'Short Tone', desc: lang === 'es' ? 'Aviso sutil de chat' : 'Subtle chat notice' },
-    { value: 'nuevo_contrato_custom2', label: lang === 'es' ? 'Mensajes Custom Listo' : 'Custom Messages Listo', desc: lang === 'es' ? 'Tono rítmico alegre' : 'Rhythmic cheerful tone' },
+    { value: 'synth_msg', label: lang === 'es' ? '⚡ Chime Armónico Listo (Por defecto)' : '⚡ Harmonic Chime Listo (Default)', desc: lang === 'es' ? 'Tono corto y limpio exclusivo para mensajes' : 'Clean short chime for messages' },
     { value: 'Untitled (1)', label: lang === 'es' ? 'Campana de Cristal' : 'Crystal Bell', desc: lang === 'es' ? 'Sonido cristalino puro' : 'Crystal bell chime' },
     { value: 'silencio', label: lang === 'es' ? '🔇 Silencio' : '🔇 Mute', desc: lang === 'es' ? 'No reproducir sonido en mensajes' : 'No sound for messages' }
   ]
 
   const systemOptions = [
-    { value: 'Untitled (1)', label: lang === 'es' ? 'Campana de Cristal (Por defecto)' : 'Crystal Bell (Default)', desc: lang === 'es' ? 'Sonido claro y elegante' : 'Clear elegant chime' },
-    { value: 'synth_alert', label: lang === 'es' ? '⚡ Doble Alerta Listo (Web Audio)' : '⚡ Double Alert Listo', desc: lang === 'es' ? 'Doble tono de atención' : 'Double attention chime' },
-    { value: 'notification_v3', label: lang === 'es' ? 'Burbuja Pop' : 'Bubble Pop', desc: lang === 'es' ? 'Tono corto suave' : 'Soft pop tone' },
-    { value: 'notification', label: lang === 'es' ? 'Tono Clásico Corto' : 'Classic Short Tone', desc: lang === 'es' ? 'Aviso simple del sistema' : 'Simple system notice' },
+    { value: 'synth_alert', label: lang === 'es' ? '⚡ Doble Alerta Listo (Por defecto)' : '⚡ Double Alert Listo (Default)', desc: lang === 'es' ? 'Doble tono de atención' : 'Double attention chime' },
+    { value: 'Untitled (1)', label: lang === 'es' ? 'Campana de Cristal' : 'Crystal Bell', desc: lang === 'es' ? 'Sonido claro y elegante' : 'Clear elegant chime' },
     { value: 'silencio', label: lang === 'es' ? '🔇 Silencio' : '🔇 Mute', desc: lang === 'es' ? 'No reproducir sonido de sistema' : 'No sound for system notices' }
   ]
 

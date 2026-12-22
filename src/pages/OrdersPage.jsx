@@ -304,17 +304,10 @@ const deleteNotifsByOrderId = async (orderId, notifs) => {
 }
 const getChatId = (uid1, uid2) => uid1 < uid2 ? `${uid1}_${uid2}` : `${uid2}_${uid1}`
 
-// ─── Sonido de mensaje — igual al que le gusta al usuario ─────────────────
+// Sonido limpio de mensaje/cambio de estado (SOLO el primer tono, sin audio de nuevo contrato)
 const playChatMsgSound = () => {
   try {
     playNotificationChime('msg')
-    const selectedSound = localStorage.getItem('listo_sound_notif') || 'notification_v3';
-    const audio = new Audio(`/audio/${selectedSound}.mp3`)
-    audio.volume = 0.5
-    audio.loop   = false
-    audio.play().catch(() => {})
-    // Cortar a 1.5s para que suene como tono corto de notificación
-    setTimeout(() => { try { audio.pause(); audio.currentTime = 0 } catch(e) {} }, 1500)
   } catch(e) {}
 }
 
