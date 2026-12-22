@@ -14,6 +14,7 @@ import { checkActiveContract, subscribeActiveContract } from '../utils/activeCon
 import { validateChatMessage } from '../utils/chatGuard'
 import { startInAppCall } from '../utils/callBus'
 import { AudioMessageBubble, VoiceRecorderControl } from '../components/VoiceNoteControls'
+import { VideoCameraIcon, PhoneCallIcon } from '../components/CallIcons'
 
 const quickReplies = [
   '¿Cuándo puedes venir?',
@@ -931,16 +932,16 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
                 title={lang === 'es' ? 'Llamada de voz en la app' : 'In-app voice call'}
                 onClick={() => handleStartCall('audio')}
               >
-                📞
+                <PhoneCallIcon size={19} color="#059669" />
               </button>
               <button
                 type="button"
                 className="chat-action-btn"
-                style={{ background: '#FFF3EC', color: '#F26000' }}
+                style={{ background: 'linear-gradient(135deg, #FFF3EC, #FFE4D1)', color: '#F26000', border: '1px solid rgba(242,96,0,0.25)' }}
                 title={lang === 'es' ? 'Videollamada en la app' : 'In-app video call'}
                 onClick={() => handleStartCall('video')}
               >
-                📹
+                <VideoCameraIcon size={20} color="#F26000" />
               </button>
             </>
           )}

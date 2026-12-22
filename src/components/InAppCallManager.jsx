@@ -5,6 +5,15 @@ import {
 } from 'firebase/firestore'
 import { auth, db } from '../firebase'
 import { checkActiveContract, subscribeActiveContract, subscribeOrderActive } from '../utils/activeContractGuard'
+import {
+  VideoCameraIcon,
+  VideoCameraOffIcon,
+  PhoneCallIcon,
+  PhoneHangupIcon,
+  MicIcon,
+  MicOffIcon,
+  FlipCameraIcon,
+} from './CallIcons'
 
 const ICE_SERVERS = {
   iceServers: [
@@ -1035,14 +1044,16 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
                       height: 68,
                       borderRadius: '50%',
                       border: 'none',
-                      background: '#10B981',
+                      background: 'linear-gradient(135deg, #10B981, #059669)',
                       color: '#fff',
-                      fontSize: 28,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
                       cursor: 'pointer',
                       boxShadow: '0 10px 26px rgba(16,185,129,0.5)',
                     }}
                   >
-                    {isVideo ? '📹' : '📞'}
+                    {isVideo ? <VideoCameraIcon size={30} color="#FFFFFF" /> : <PhoneCallIcon size={28} color="#FFFFFF" />}
                   </button>
                   <span style={{ fontSize: 12.5, fontWeight: 700, color: '#6EE7B7' }}>
                     {lang === 'es' ? 'Contestar' : 'Answer'}
@@ -1060,14 +1071,17 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
                     width: 56,
                     height: 56,
                     borderRadius: '50%',
-                    border: 'none',
-                    background: muted ? '#FFFFFF' : 'rgba(255,255,255,0.18)',
+                    border: '1px solid rgba(255,255,255,0.18)',
+                    background: muted ? '#FFFFFF' : 'rgba(255,255,255,0.16)',
                     color: muted ? '#0F172A' : '#FFFFFF',
-                    fontSize: 22,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
                     cursor: 'pointer',
+                    backdropFilter: 'blur(8px)',
                   }}
                 >
-                  {muted ? '🔇' : '🎙️'}
+                  {muted ? <MicOffIcon size={23} color="#0F172A" /> : <MicIcon size={23} color="#FFFFFF" />}
                 </button>
 
                 {/* Controles extra para videollamada */}
@@ -1081,14 +1095,17 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
                         width: 56,
                         height: 56,
                         borderRadius: '50%',
-                        border: 'none',
-                        background: camOff ? '#FFFFFF' : 'rgba(255,255,255,0.18)',
+                        border: '1px solid rgba(255,255,255,0.18)',
+                        background: camOff ? '#FFFFFF' : 'rgba(255,255,255,0.16)',
                         color: camOff ? '#0F172A' : '#FFFFFF',
-                        fontSize: 22,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
                         cursor: 'pointer',
+                        backdropFilter: 'blur(8px)',
                       }}
                     >
-                      {camOff ? '🚫' : '📹'}
+                      {camOff ? <VideoCameraOffIcon size={24} color="#0F172A" /> : <VideoCameraIcon size={24} color="#FFFFFF" />}
                     </button>
 
                     <button
@@ -1099,14 +1116,17 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
                         width: 56,
                         height: 56,
                         borderRadius: '50%',
-                        border: 'none',
-                        background: 'rgba(255,255,255,0.18)',
+                        border: '1px solid rgba(255,255,255,0.18)',
+                        background: 'rgba(255,255,255,0.16)',
                         color: '#FFFFFF',
-                        fontSize: 22,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
                         cursor: 'pointer',
+                        backdropFilter: 'blur(8px)',
                       }}
                     >
-                      🔄
+                      <FlipCameraIcon size={22} color="#FFFFFF" />
                     </button>
                   </>
                 )}
@@ -1121,14 +1141,16 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
                     height: 64,
                     borderRadius: '50%',
                     border: 'none',
-                    background: '#EF4444',
+                    background: 'linear-gradient(135deg, #EF4444, #DC2626)',
                     color: '#fff',
-                    fontSize: 24,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
                     cursor: 'pointer',
                     boxShadow: '0 10px 26px rgba(239,68,68,0.45)',
                   }}
                 >
-                  📵
+                  <PhoneHangupIcon size={28} color="#FFFFFF" />
                 </button>
               </>
             )}

@@ -10,6 +10,7 @@ import { subscribeActiveContract } from '../utils/activeContractGuard'
 import { validateChatMessage } from '../utils/chatGuard'
 import { startInAppCall } from '../utils/callBus'
 import { AudioMessageBubble, VoiceRecorderControl } from './VoiceNoteControls'
+import { VideoCameraIcon, PhoneCallIcon } from './CallIcons'
 
 const playChatMsgSound = () => {
   try {
@@ -293,17 +294,17 @@ export default function FloatingChat({
                 type="button"
                 onClick={() => triggerCall('audio')}
                 title={lang === 'es' ? 'Llamada de voz en la app' : 'In-app voice call'}
-                style={{ width: 38, height: 38, borderRadius: '50%', background: '#ECFDF5', border: '1px solid #A7F3D0', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 17, cursor: 'pointer', flexShrink: 0 }}
+                style={{ width: 38, height: 38, borderRadius: '50%', background: '#ECFDF5', border: '1px solid #A7F3D0', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', flexShrink: 0 }}
               >
-                📞
+                <PhoneCallIcon size={18} color="#059669" />
               </button>
               <button
                 type="button"
                 onClick={() => triggerCall('video')}
                 title={lang === 'es' ? 'Videollamada en la app' : 'In-app video call'}
-                style={{ width: 38, height: 38, borderRadius: '50%', background: '#FFF3EC', border: '1px solid #FFD4B0', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 17, cursor: 'pointer', flexShrink: 0 }}
+                style={{ width: 38, height: 38, borderRadius: '50%', background: 'linear-gradient(135deg, #FFF3EC, #FFE4D1)', border: '1px solid rgba(242,96,0,0.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', flexShrink: 0 }}
               >
-                📹
+                <VideoCameraIcon size={19} color="#F26000" />
               </button>
             </>
           )}

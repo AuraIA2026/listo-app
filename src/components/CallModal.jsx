@@ -1,5 +1,6 @@
 import React from 'react'
 import { startInAppCall } from '../utils/callBus'
+import { VideoCameraIcon, PhoneCallIcon } from './CallIcons'
 
 // Modal de comunicación interna dentro de la app (NO expone números ni WhatsApp externo)
 export default function CallModal({
@@ -97,7 +98,7 @@ export default function CallModal({
                 boxShadow: '0 4px 16px rgba(16,185,129,0.3)',
               }}
             >
-              <span style={{ fontSize: 26 }}>📞</span>
+              <PhoneCallIcon size={26} color="#FFFFFF" />
               {lang === 'es' ? 'Llamada de voz' : 'Voice call'}
             </button>
             <button
@@ -120,7 +121,7 @@ export default function CallModal({
                 boxShadow: '0 4px 16px rgba(242,96,0,0.3)',
               }}
             >
-              <span style={{ fontSize: 26 }}>📹</span>
+              <VideoCameraIcon size={28} color="#FFFFFF" />
               {lang === 'es' ? 'Videollamada' : 'Video call'}
             </button>
           </div>

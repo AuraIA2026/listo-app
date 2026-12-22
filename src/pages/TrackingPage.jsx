@@ -17,6 +17,7 @@ import ImprevistoModal from '../components/ImprevistoModal'
 import { getGoogleCalendarUrl, downloadIcsFile } from '../utils/calendarUtils'
 import { isOrderActiveForCommunication } from '../utils/activeContractGuard'
 import { startInAppCall } from '../utils/callBus'
+import { VideoCameraIcon, PhoneCallIcon } from '../components/CallIcons'
 
 delete L.Icon.Default.prototype._getIconUrl
 L.Icon.Default.mergeOptions({
@@ -1264,6 +1265,7 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
                     <button
                       className="track-action-btn call"
                       title={lang === 'es' ? 'Llamada de voz en la app' : 'In-app voice call'}
+                      style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}
                       onClick={() => startInAppCall({
                         targetUid: pro.uid,
                         targetName: pro.name,
@@ -1271,11 +1273,11 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
                         callType: 'audio',
                         orderId: professional?.id || null,
                       })}
-                    >📞</button>
+                    ><PhoneCallIcon size={18} color="#059669" /></button>
                     <button
                       className="track-action-btn"
                       title={lang === 'es' ? 'Videollamada en la app' : 'In-app video call'}
-                      style={{ background: '#EFF6FF', color: '#2563EB', border: '1px solid #BFDBFE' }}
+                      style={{ background: 'linear-gradient(135deg, #EFF6FF, #DBEAFE)', color: '#1D4ED8', border: '1px solid #93C5FD', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
                       onClick={() => startInAppCall({
                         targetUid: pro.uid,
                         targetName: pro.name,
@@ -1283,7 +1285,7 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
                         callType: 'video',
                         orderId: professional?.id || null,
                       })}
-                    >📹</button>
+                    ><VideoCameraIcon size={19} color="#1D4ED8" /></button>
                     <button
                       className="track-action-btn chat"
                       title={lang === 'es' ? 'Chat y notas de voz' : 'Chat & voice notes'}

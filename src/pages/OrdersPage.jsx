@@ -12,6 +12,7 @@ import { BUSINESS_TYPES } from '../data/businessTypes'
 import { playNotificationChime } from '../utils/notifications'
 import { isOrderActiveForCommunication } from '../utils/activeContractGuard'
 import { startInAppCall } from '../utils/callBus'
+import { VideoCameraIcon, PhoneCallIcon } from '../components/CallIcons'
 
 const txt = {
   es: {
@@ -1190,14 +1191,14 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
       )}
       {isOrderActiveForCommunication(o) && o.otherUid && (
         <div style={{ display: 'flex', gap: 6, width: '100%' }}>
-          <button className="oc-btn track" style={{ flex: 1.2, background: '#FFF3EC', color: '#F26000', border: '1px solid #FFD4B0', padding: '10px 8px', fontSize: 12.5 }} onClick={() => openChat(o)}>
+          <button className="oc-btn track" style={{ flex: 1.2, background: '#FFF3EC', color: '#F26000', border: '1px solid #FFD4B0', padding: '10px 8px', fontSize: 12.5, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 5 }} onClick={() => openChat(o)}>
             💬 {lang === 'es' ? 'Chat / Audio' : 'Chat / Audio'}
           </button>
-          <button className="oc-btn track" style={{ flex: 1, background: '#ECFDF5', color: '#059669', border: '1px solid #A7F3D0', padding: '10px 8px', fontSize: 12.5 }} onClick={() => startOrderCall(o, 'audio')}>
-            📞 {lang === 'es' ? 'Llamar' : 'Call'}
+          <button className="oc-btn track" style={{ flex: 1, background: '#ECFDF5', color: '#059669', border: '1px solid #A7F3D0', padding: '10px 8px', fontSize: 12.5, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 5 }} onClick={() => startOrderCall(o, 'audio')}>
+            <PhoneCallIcon size={16} color="#059669" /> {lang === 'es' ? 'Llamar' : 'Call'}
           </button>
-          <button className="oc-btn track" style={{ flex: 1, background: '#EFF6FF', color: '#2563EB', border: '1px solid #BFDBFE', padding: '10px 8px', fontSize: 12.5 }} onClick={() => startOrderCall(o, 'video')}>
-            📹 {lang === 'es' ? 'Video' : 'Video'}
+          <button className="oc-btn track" style={{ flex: 1, background: 'linear-gradient(135deg, #EFF6FF, #DBEAFE)', color: '#1D4ED8', border: '1px solid #93C5FD', padding: '10px 8px', fontSize: 12.5, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 5 }} onClick={() => startOrderCall(o, 'video')}>
+            <VideoCameraIcon size={17} color="#1D4ED8" /> {lang === 'es' ? 'Video' : 'Video'}
           </button>
         </div>
       )}
