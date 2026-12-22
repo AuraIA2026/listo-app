@@ -969,38 +969,67 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
   const [toast,          setToast]          = useState(null)
   const prevStatusRef = useRef(null)
 
+  const currentUid = auth.currentUser?.uid || userData?.uid || null
+
   useEffect(() => {
-    if (!auth.currentUser || !userRole) { setLoading(false); return }
-    const uid = auth.currentUser.uid
-    const fieldType = userRole === 'pro' ? 'proId' : 'clientId'
-    // PRO: solo pedidos de servicios (excluir delivery/comida)
-    // CLIENTE: todos sus pedidos
-    const q = query(collection(db, 'orders'), where(fieldType, '==', uid))
-    const unsub = onSnapshot(q, (snapshot) => {
-      const active = [], past = []
-      snapshot.forEach(docSnap => {
-        const d = docSnap.data()
-        if (userRole === 'pro' && isDeliveryOrder(d)) return
-        const o = {
-          id:         docSnap.id,
-          pro:        userRole==='pro' ? (d.clientName||d.clientEmail||'Cliente') : (d.storeName || d.proName || 'Profesional'),
-          specialty:  d.fulfillmentType === 'pickup' ? '🛍️ Retiro en el Local (Mostrador)' : (d.driverType === 'own' ? '🏪 Delivery Propio del Restaurante' : (d.proSpecialty || (d.type === 'delivery' ? 'Delivery Express 🛵' : 'Servicio'))),
-          avatar:     userRole==='pro' ? (d.clientName?d.clientName.substring(0,2).toUpperCase():'👤') : (d.type === 'delivery' ? '🍔' : (d.proAvatar||'P')),
-          photoURL:   userRole==='pro' ? (d.clientPhotoURL||null) : d.proPhotoURL,
-          date:       `${d.dateToken || 'Hoy'} - ${d.timeToken || '15-25 min'}`,
-          price:      d.total ? (`RD$ ${Number(d.total).toLocaleString()}`) : (d.price || 'RD$0'),
-          status:     d.status||'pending',
-          icon:       d.fulfillmentType === 'pickup' ? '🛍️' : (d.type === 'delivery' ? (d.driverType === 'own' ? '🏪' : '🛵') : '🔧'),
-          rated:      d.rated||false,
-          otherUid:   userRole==='pro' ? d.clientId  : d.proId,
-          otherPhone: userRole==='pro' ? (d.clientPhone||null) : (d.proPhone||null),
-          ...d,
-        }
-        if (o.status==='done'||o.status==='cancelled') past.push(o)
+    const uid = currentUid
+    if (!uid) { setLoading(false); return }
+
+    // Escuchar TANTO pedidos que hice como cliente (clientId == uid)
+    // COMO trabajos/contratos que realicé como profesional (proId == uid)
+    // para que SIEMPRE aparezca el historial completo sin mostrar "No tienes pedidos aún" por error.
+    const qClient = query(collection(db, 'orders'), where('clientId', '==', uid))
+    const qPro = query(collection(db, 'orders'), where('proId', '==', uid))
+
+    let clientDocs = new Map()
+    let proDocs = new Map()
+    let readyClient = false
+    let readyPro = false
+
+    const mapOrderDoc = (id, d, isMyProJob) => ({
+      id,
+      isMyProJob,
+      pro:        isMyProJob ? (d.clientName || d.clientEmail || 'Cliente') : (d.storeName || d.proName || 'Profesional'),
+      specialty:  d.fulfillmentType === 'pickup' ? '🛍️ Retiro en el Local (Mostrador)' : (d.driverType === 'own' ? '🏪 Delivery Propio del Restaurante' : (d.proSpecialty || (d.type === 'delivery' ? 'Delivery Express 🛵' : 'Servicio'))),
+      avatar:     isMyProJob ? (d.clientName ? d.clientName.substring(0, 2).toUpperCase() : '👤') : (d.type === 'delivery' ? '🍔' : (d.proAvatar || 'P')),
+      photoURL:   isMyProJob ? (d.clientPhotoURL || null) : (d.proPhotoURL || null),
+      date:       `${d.dateToken || 'Hoy'} - ${d.timeToken || '15-25 min'}`,
+      price:      d.total ? (`RD$ ${Number(d.total).toLocaleString()}`) : (d.price || 'RD$0'),
+      status:     d.status || 'pending',
+      icon:       d.fulfillmentType === 'pickup' ? '🛍️' : (d.type === 'delivery' ? (d.driverType === 'own' ? '🏪' : '🛵') : '🔧'),
+      rated:      d.rated || false,
+      otherUid:   isMyProJob ? d.clientId : d.proId,
+      otherPhone: isMyProJob ? (d.clientPhone || null) : (d.proPhone || null),
+      ...d,
+    })
+
+    const rebuild = () => {
+      const merged = new Map()
+      proDocs.forEach((d, id) => {
+        if (isDeliveryOrder(d)) return
+        // Si yo fui el profesional contratado (y no el cliente del mismo pedido)
+        const isMyProJob = d.clientId !== uid
+        merged.set(id, mapOrderDoc(id, d, isMyProJob))
+      })
+      clientDocs.forEach((d, id) => {
+        // Si yo hice el pedido como cliente, siempre prevalece como "Pedido realizado"
+        merged.set(id, mapOrderDoc(id, d, false))
+      })
+
+      const active = []
+      const past = []
+      merged.forEach((o) => {
+        if (o.status === 'done' || o.status === 'cancelled') past.push(o)
         else active.push(o)
       })
-      active.sort((a,b) => (b.createdAt?.seconds||0)-(a.createdAt?.seconds||0))
-      past.sort((a,b)   => (b.createdAt?.seconds||0)-(a.createdAt?.seconds||0))
+
+      const sortTs = (o) => Math.max(
+        o.finishedAt?.seconds || 0,
+        o.updatedAt?.seconds || 0,
+        o.createdAt?.seconds || 0
+      )
+      active.sort((a, b) => sortTs(b) - sortTs(a))
+      past.sort((a, b) => sortTs(b) - sortTs(a))
 
       // ── Detectar cambios de estado en vivo (sonido, vibración, confeti) ──
       const all = [...active, ...past]
@@ -1015,16 +1044,55 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
           setChangedIds(ids)
           setTimeout(() => setChangedIds([]), 1600)
           const c = changed[0]
-          setToast(`${txt[lang].statusChanged}: ${txt[lang].status[c.status] || c.status}`)
+          const doneLabel = c.isMyProJob
+            ? (lang === 'es' ? 'Contrato finalizado' : 'Contract finished')
+            : (lang === 'es' ? 'Pedido completado' : 'Order completed')
+          setToast(`${txt[lang].statusChanged}: ${c.status === 'done' ? doneLabel : (txt[lang].status[c.status] || c.status)}`)
           setTimeout(() => setToast(null), 3200)
         }
       }
       prevStatusRef.current = Object.fromEntries(all.map(o => [o.id, o.status]))
 
-      setOrders(active); setHistory(past); setLoading(false)
-    }, () => setLoading(false))
-    return () => unsub()
-  }, [userRole, lang])
+      setOrders(active)
+      setHistory(past)
+      if (readyClient && readyPro) setLoading(false)
+    }
+
+    const unsubClient = onSnapshot(
+      qClient,
+      (snap) => {
+        const next = new Map()
+        snap.forEach(docSnap => next.set(docSnap.id, docSnap.data()))
+        clientDocs = next
+        readyClient = true
+        rebuild()
+      },
+      () => {
+        readyClient = true
+        if (readyPro) setLoading(false)
+      }
+    )
+
+    const unsubPro = onSnapshot(
+      qPro,
+      (snap) => {
+        const next = new Map()
+        snap.forEach(docSnap => next.set(docSnap.id, docSnap.data()))
+        proDocs = next
+        readyPro = true
+        rebuild()
+      },
+      () => {
+        readyPro = true
+        if (readyClient) setLoading(false)
+      }
+    )
+
+    return () => {
+      unsubClient()
+      unsubPro()
+    }
+  }, [currentUid, lang])
 
   useEffect(() => {
     if (!auth.currentUser) return
@@ -1218,7 +1286,7 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
   }
 
   const allOrders     = [...orders, ...history]
-  const pendingReview = allOrders.filter(o => o.status==='done' && !o.rated && RATEABLE_PAYS.includes(o.paymentStatus))
+  const pendingReview = allOrders.filter(o => !o.isMyProJob && o.status==='done' && !o.rated && RATEABLE_PAYS.includes(o.paymentStatus))
 
   // ── Resumen superior ──
   const stats = useMemo(() => {
@@ -1298,7 +1366,7 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
 
   // ── Helper: botón "Ver Local/Restaurante/Tienda" según tipo de orden ──
   const getStoreBtn = (o) => {
-    if (userRole === 'pro') return null
+    if (o?.isMyProJob) return null
     const localId = o.storeId || o.proId || null
     if (!localId) return null
 
@@ -1489,7 +1557,26 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
             <div key={o.id} className={`order-card active-card card-enter ${changedIds.includes(o.id) ? 'status-changed' : ''}`} style={{ animationDelay: `${i * 0.06}s` }}>
               <div className="oc-top">
                 {o.photoURL ? <img src={o.photoURL} alt={o.specialty} style={{ width:44,height:44,borderRadius:'50%',objectFit:'cover',flexShrink:0 }}/> : <div className="oc-avatar" style={{ background:avatarColors[i%avatarColors.length],width:44,height:44 }}>{o.avatar}</div>}
-                <div className="oc-info"><p className="oc-name">{o.pro}</p><p className="oc-spec">{o.icon} {o.specialty}</p><p className="oc-date">📅 {o.date}</p></div>
+                <div className="oc-info">
+                  <div style={{ display:'flex', alignItems:'center', gap:6, flexWrap:'wrap' }}>
+                    <p className="oc-name" style={{ margin:0 }}>{o.pro}</p>
+                    <span style={{
+                      fontSize: 10,
+                      fontWeight: 800,
+                      padding: '2px 7px',
+                      borderRadius: 999,
+                      background: o.isMyProJob ? '#EFF6FF' : '#FFF7ED',
+                      color: o.isMyProJob ? '#1D4ED8' : '#C2410C',
+                      border: o.isMyProJob ? '1px solid #BFDBFE' : '1px solid #FED7AA',
+                    }}>
+                      {o.isMyProJob
+                        ? (lang === 'es' ? '🛠️ Contrato asignado' : '🛠️ Assigned job')
+                        : (lang === 'es' ? '📋 Pedido realizado' : '📋 Placed order')}
+                    </span>
+                  </div>
+                  <p className="oc-spec">{o.icon} {o.specialty}</p>
+                  <p className="oc-date">📅 {o.date}</p>
+                </div>
                 <div className="oc-right"><span className="oc-status" style={{ color:statusColor(o.status),background:statusColor(o.status)+'18' }}>{T.status[o.status] || o.status || 'Pendiente'}</span><p className="oc-price">{o.price || (o.total ? `RD$ ${o.total}` : '')}</p></div>
               </div>
 
@@ -1625,15 +1712,41 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
           ))}
         </div>
         {filteredHistory.length === 0 && <p className="hf-empty">{T.noFilterResults}</p>}
-        {filteredHistory.map((o, i) => (
+        {filteredHistory.map((o, i) => {
+          const isProJob = Boolean(o.isMyProJob)
+          const histStatusLabel = o.status === 'done'
+            ? (isProJob
+              ? (lang === 'es' ? '✅ Contrato finalizado' : '✅ Contract finished')
+              : (lang === 'es' ? '✅ Pedido realizado' : '✅ Order completed'))
+            : (T.status[o.status] || o.status || 'Completado')
+          return (
           <div key={o.id} className={`order-card card-enter ${o.status === 'cancelled' ? 'is-cancelled' : ''} ${changedIds.includes(o.id) ? 'status-changed' : ''}`} style={{ animationDelay: `${Math.min(i, 8) * 0.05}s` }}>
             <div className="oc-top">
               {o.photoURL ? <img src={o.photoURL} alt={o.specialty} style={{ width:44,height:44,borderRadius:'50%',objectFit:'cover',flexShrink:0 }}/> : <div className="oc-avatar" style={{ background:avatarColors[(i+2)%avatarColors.length],width:44,height:44 }}>{o.avatar}</div>}
-              <div className="oc-info"><p className="oc-name">{o.pro}</p><p className="oc-spec">{o.icon} {o.specialty}</p><p className="oc-date">📅 {o.date}</p></div>
-              <div className="oc-right"><span className="oc-status" style={{ color:statusColor(o.status),background:statusColor(o.status)+'18' }}>{T.status[o.status] || o.status || 'Completado'}</span><p className="oc-price">{o.price}</p></div>
+              <div className="oc-info">
+                <div style={{ display:'flex', alignItems:'center', gap:6, flexWrap:'wrap' }}>
+                  <p className="oc-name" style={{ margin:0 }}>{o.pro}</p>
+                  <span style={{
+                    fontSize: 10,
+                    fontWeight: 800,
+                    padding: '2px 7px',
+                    borderRadius: 999,
+                    background: isProJob ? '#ECFDF5' : '#FFF7ED',
+                    color: isProJob ? '#047857' : '#C2410C',
+                    border: isProJob ? '1px solid #A7F3D0' : '1px solid #FED7AA',
+                  }}>
+                    {isProJob
+                      ? (lang === 'es' ? '🛠️ Trabajo que realizaste' : '🛠️ Job you completed')
+                      : (lang === 'es' ? '📋 Pedido que realizaste' : '📋 Order you placed')}
+                  </span>
+                </div>
+                <p className="oc-spec">{o.icon} {o.specialty}</p>
+                <p className="oc-date">📅 {o.date}</p>
+              </div>
+              <div className="oc-right"><span className="oc-status" style={{ color:statusColor(o.status),background:statusColor(o.status)+'18' }}>{histStatusLabel}</span><p className="oc-price">{o.price}</p></div>
             </div>
             <div className="oc-actions">
-              {o.status==='done' && userRole!=='pro' && (
+              {o.status==='done' && !isProJob && (
                 PAID_STATUSES.includes(o.paymentStatus) ? (
                   <button className="oc-btn listo" style={{ background:'#94A3B8', cursor:'not-allowed', marginBottom:8 }} disabled>
                     💳 {lang==='es'?'Trabajo Pago':'Work Paid'}
@@ -1644,9 +1757,9 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
                   </button>
                 )
               )}
-              {o.status==='done' && !o.rated && userRole!=='pro' && RATEABLE_PAYS.includes(o.paymentStatus) && <button className="oc-btn review" onClick={()=>setReviewOrder(o)}>{T.review}</button>}
+              {o.status==='done' && !o.rated && !isProJob && RATEABLE_PAYS.includes(o.paymentStatus) && <button className="oc-btn review" onClick={()=>setReviewOrder(o)}>{T.review}</button>}
               {o.status==='done' && o.rated && <span className="oc-rated">⭐ {T.rated}</span>}
-              {o.status==='done' && userRole !== 'pro' && (
+              {o.status==='done' && !isProJob && (
                 <button className="oc-btn track" style={{ background:'#FFF7ED', color:'#C2410C', border:'1px solid #FFEDD5', marginTop:4, fontWeight:'bold' }} onClick={()=>setShowMantenimientoModal(true)}>
                   📅 {lang==='es'?'Agenda Preventiva':'Preventive Schedule'}
                 </button>
@@ -1660,7 +1773,7 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
                   🧾 {lang==='es'?'Ver Factura Oficial: Listo Patrón':'View Official Invoice: Listo Patrón'}
                 </button>
               )}
-              {userRole !== 'pro' && (
+              {!isProJob && (
                 <button className="oc-btn rebook" onClick={()=>rebookSamePro(o)}>
                   {o.proId && o.type !== 'delivery' ? T.rebookSame : T.rebook}
                 </button>
@@ -1673,7 +1786,7 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
               <div style={{ marginTop: 14, padding: 14, borderRadius: 14, background: '#FAFAFA', border: '1px solid #EFEFEF', display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                   <span style={{ fontSize: 13, fontWeight: 700, color: '#333' }}>
-                    {userRole === 'pro' ? `Calificación de ${o.clientName || 'Cliente'}` : 'Tu Calificación'}
+                    {isProJob ? `Calificación de ${o.clientName || 'Cliente'}` : 'Tu Calificación'}
                   </span>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                     <span style={{ fontSize: 14, letterSpacing: 2 }}>{'⭐'.repeat(Math.max(0, Math.min(5, Math.floor(o.ratingScore || 0))))}</span>
@@ -1687,7 +1800,8 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
               </div>
             )}
           </div>
-        ))}
+          )
+        })}
       </section>
       )}
       {reviewOrder    && <ReviewModal    order={reviewOrder}    lang={lang} onClose={()=>setReviewOrder(null)}    onSubmit={handleReviewSubmit} />}

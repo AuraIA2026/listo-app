@@ -27,6 +27,26 @@ const ICE_SERVERS = {
 
 const getChatId = (uid1, uid2) => (uid1 < uid2 ? `${uid1}_${uid2}` : `${uid2}_${uid1}`)
 
+// Restricciones de cámara con encuadre natural (4:3 gran angular sin recorte/zoom forzado)
+const getNaturalVideoConstraints = (facing = 'user') => ({
+  facingMode: facing,
+  width: { ideal: 960, max: 1280 },
+  height: { ideal: 720, max: 960 },
+  frameRate: { ideal: 24, max: 30 },
+})
+
+// Reinicia el zoom físico/digital de la cámara al mínimo (1x gran angular) si el dispositivo lo soporta
+async function resetCameraZoomToWide(stream) {
+  try {
+    const track = stream?.getVideoTracks?.()[0]
+    if (!track || typeof track.getCapabilities !== 'function') return
+    const caps = track.getCapabilities()
+    if (caps?.zoom && typeof caps.zoom.min === 'number') {
+      await track.applyConstraints({ advanced: [{ zoom: caps.zoom.min }] })
+    }
+  } catch (_) {}
+}
+
 function formatCallTimer(sec) {
   const s = Math.max(0, Math.floor(sec || 0))
   const m = Math.floor(s / 60)
@@ -107,6 +127,7 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
   const [muted, setMuted] = useState(false)
   const [camOff, setCamOff] = useState(false)
   const [facingMode, setFacingMode] = useState('user')
+  const [videoFitMode, setVideoFitMode] = useState('contain') // 'contain' = encuadre completo natural (sin zoom)
   const [toast, setToast] = useState(null)
 
   const pcRef = useRef(null)
@@ -228,6 +249,7 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
     setMuted(false)
     setCamOff(false)
     setFacingMode('user')
+    setVideoFitMode('contain')
     setCallState(null)
     if (notice) showToast(notice)
   }, [stopRingtone, showToast])
@@ -356,8 +378,11 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
     try {
       localStream = await navigator.mediaDevices.getUserMedia({
         audio: true,
-        video: callType === 'video' ? { facingMode: 'user', width: { ideal: 720 }, height: { ideal: 1280 } } : false,
+        video: callType === 'video' ? getNaturalVideoConstraints('user') : false,
       })
+      if (callType === 'video') {
+        resetCameraZoomToWide(localStream)
+      }
     } catch (err) {
       console.error('Error accediendo a micrófono/cámara:', err)
       showToast(
@@ -550,8 +575,11 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
     try {
       localStream = await navigator.mediaDevices.getUserMedia({
         audio: true,
-        video: info.callType === 'video' ? { facingMode: 'user', width: { ideal: 720 }, height: { ideal: 1280 } } : false,
+        video: info.callType === 'video' ? getNaturalVideoConstraints('user') : false,
       })
+      if (info.callType === 'video') {
+        resetCameraZoomToWide(localStream)
+      }
     } catch (err) {
       console.error('Permiso denegado al aceptar llamada:', err)
       endActiveCall(
@@ -667,9 +695,10 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
     const nextMode = facingMode === 'user' ? 'environment' : 'user'
     try {
       const newStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: nextMode },
+        video: getNaturalVideoConstraints(nextMode),
         audio: false,
       })
+      resetCameraZoomToWide(newStream)
       const newVideoTrack = newStream.getVideoTracks()[0]
       if (!newVideoTrack) return
 
@@ -834,7 +863,7 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
           {/* Audio remoto siempre montado para asegurar reproducción de voz */}
           <audio ref={remoteAudioRef} autoPlay playsInline style={{ display: 'none' }} />
 
-          {/* Video remoto a pantalla completa si es videollamada conectada */}
+          {/* Video remoto con encuadre natural sin zoom (contain por defecto, con opción de ajustar) */}
           {isVideo && (
             <video
               ref={remoteVideoRef}
@@ -845,7 +874,8 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
                 inset: 0,
                 width: '100%',
                 height: '100%',
-                objectFit: 'cover',
+                objectFit: videoFitMode,
+                objectPosition: 'center center',
                 background: '#020617',
                 opacity: callState.status === 'connected' ? 1 : 0.25,
                 transition: 'opacity 0.3s',
@@ -853,7 +883,7 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
             />
           )}
 
-          {/* Video local PiP en videollamada */}
+          {/* Video local PiP en videollamada (encuadre natural sin recorte excesivo) */}
           {isVideo && !isIncomingRinging && !camOff && (
             <video
               ref={localVideoRef}
@@ -865,9 +895,10 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
                 top: 'max(calc(env(safe-area-inset-top, 0px) + 74px), 74px)',
                 right: 16,
                 width: 112,
-                height: 158,
+                height: 148,
                 borderRadius: 18,
-                objectFit: 'cover',
+                objectFit: 'contain',
+                background: '#0F172A',
                 border: '2px solid rgba(255,255,255,0.65)',
                 boxShadow: '0 10px 28px rgba(0,0,0,0.45)',
                 zIndex: 5,
@@ -912,9 +943,29 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
             {isVideo && callState.status === 'connected' && (
               <div>
                 <h2 style={{ margin: '4px 0 2px', fontSize: 20, fontWeight: 900 }}>{callState.remoteName}</h2>
-                <p style={{ margin: 0, fontSize: 13, fontWeight: 700, color: '#34D399', fontVariantNumeric: 'tabular-nums' }}>
-                  ● {formatCallTimer(elapsed)}
-                </p>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10, justifyContent: 'center', marginTop: 2 }}>
+                  <p style={{ margin: 0, fontSize: 13, fontWeight: 700, color: '#34D399', fontVariantNumeric: 'tabular-nums' }}>
+                    ● {formatCallTimer(elapsed)}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setVideoFitMode(m => (m === 'contain' ? 'cover' : 'contain'))}
+                    style={{
+                      background: 'rgba(15, 23, 42, 0.65)',
+                      color: '#E2E8F0',
+                      border: '1px solid rgba(255,255,255,0.28)',
+                      borderRadius: 999,
+                      padding: '3px 10px',
+                      fontSize: 11,
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {videoFitMode === 'contain'
+                      ? (lang === 'es' ? '↔ Llenar' : '↔ Fill')
+                      : (lang === 'es' ? '🖼️ Normal' : '🖼️ Normal')}
+                  </button>
+                </div>
               </div>
             )}
           </div>
