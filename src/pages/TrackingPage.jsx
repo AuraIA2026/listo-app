@@ -506,10 +506,6 @@ function MapControls({ clientLoc, proPos }) {
 
 /* ── Página principal ──────────────────────────────────────────────────────── */
 export default function TrackingPage({ lang = 'es', navigate, professional, userRole }) {
-  const targetName = professional?.clientName || professional?.pro || professional?.proName || professional?.name || 'Cliente/Profesional'
-  const targetAvT  = professional?.clientName?.substring(0,2).toUpperCase() || professional?.avatar || '👤'
-  const targetCat  = professional?.specialty || professional?.proSpecialty || professional?.category || 'Servicio'
-
   const isDelivery = professional?.type === 'delivery' || 
                      professional?.type === 'pedidos_listo' || 
                      Boolean(professional?.items && professional?.items.length > 0) || 
@@ -523,18 +519,6 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
   const orderTotal = professional?.total ? `RD$ ${Number(professional.total).toLocaleString()}` : (professional?.price || 'RD$ 0')
   const paymentMethod = professional?.paymentMethod || 'efectivo'
   const tipAmount = professional?.tipAmount || 0
-
-  const pro = {
-    name:     targetName,
-    avatar:   targetAvT,
-    color:    professional?.color    || '#F26000',
-    category: isDelivery 
-      ? (professional?.storeName ? `🛵 Delivery Pedidos Listo (${professional.storeName})` : '🛵 Repartidor Pedidos Listo') 
-      : targetCat,
-    rating:   professional?.rating   || 5.0,
-    photoURL: userRole === 'pro' ? (professional?.clientPhotoURL || null) : (professional?.proPhotoURL || professional?.photoURL || null),
-    uid:      userRole === 'pro' ? (professional?.clientId || professional?.otherUid) : (professional?.proId || professional?.otherUid || professional?.uid),
-  }
 
   const fallbackMapCenter = [18.95, -70.16] // Centro de RD solo para vista inicial mientras llega el primer GPS real
   const hasInitClientCoords = Boolean(professional?.coords?.lat && professional?.coords?.lng)
@@ -550,17 +534,41 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
   const [gpsError,       setGpsError]       = useState(null)
   const [gpsRetryTick,   setGpsRetryTick]   = useState(0)
 
-  // Determinar el rol EXACTO en ESTA orden según el UID autenticado (evita fallas cuando un pro contrata como cliente)
+  // Determinar el rol EXACTO en ESTA orden según el UID autenticado.
+  // Si el usuario es quien contrató (clientId === meUid), SIEMPRE se trata como cliente
+  // (nunca ve "¡Llegué a la ubicación!", "+10m" ni botones de profesional aunque su cuenta sea pro).
   const meUid = auth.currentUser?.uid || null
-  const isOrderPro = Boolean(
-    (meUid && orderProId && meUid === orderProId) ||
-    (!orderProId && !orderClientId && userRole === 'pro')
-  )
   const isOrderClient = Boolean(
     (meUid && orderClientId && meUid === orderClientId) ||
-    (!isOrderPro && userRole !== 'pro')
+    (!orderClientId && !orderProId && userRole !== 'pro')
+  )
+  const isOrderPro = Boolean(
+    !isOrderClient && (
+      (meUid && orderProId && meUid === orderProId) ||
+      (!orderProId && !orderClientId && userRole === 'pro')
+    )
   )
   const hasRealClientLoc = Boolean(clientLoc && clientLoc[0] && clientLoc[1])
+
+  const targetName = isOrderPro
+    ? (professional?.clientName || professional?.pro || professional?.clientEmail || 'Cliente')
+    : (professional?.proName || professional?.storeName || professional?.pro || professional?.name || 'Profesional')
+  const targetAvT = isOrderPro
+    ? (professional?.clientName?.substring(0, 2).toUpperCase() || professional?.avatar || '👤')
+    : (professional?.proAvatar || professional?.avatar || (targetName ? targetName.substring(0, 2).toUpperCase() : '👤'))
+  const targetCat = professional?.specialty || professional?.proSpecialty || professional?.category || 'Servicio'
+
+  const pro = {
+    name:     targetName,
+    avatar:   targetAvT,
+    color:    professional?.color    || '#F26000',
+    category: isDelivery 
+      ? (professional?.storeName ? `🛵 Delivery Pedidos Listo (${professional.storeName})` : '🛵 Repartidor Pedidos Listo') 
+      : targetCat,
+    rating:   professional?.rating   || 5.0,
+    photoURL: isOrderPro ? (professional?.clientPhotoURL || null) : (professional?.proPhotoURL || professional?.photoURL || null),
+    uid:      isOrderPro ? (orderClientId || professional?.otherUid) : (orderProId || professional?.otherUid || professional?.uid),
+  }
 
   const [eta,            setEta]            = useState(professional?.estimatedTime || 15)
   const [status,         setStatus]         = useState('on_way')
@@ -895,7 +903,7 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
   )
 
   const statusInfo = {
-    on_way:   { label: userRole==='pro' ? (lang==='es'?'En ruta':'En route') : (lang==='es'?'En camino':'On the way'),   color:'#F26000', icon:'🚐' },
+    on_way:   { label: isOrderPro ? (lang==='es'?'En ruta':'En route') : (lang==='es'?'En camino':'On the way'),   color:'#F26000', icon:'🚐' },
     arriving: { label: lang==='es'?'¡Llegando!':'Arriving!',   color:'#FF8533', icon:'⚡' },
     arrived:  { label: lang==='es'?'¡Llegó!':'Arrived!',       color:'#3DBA74', icon:'✅' },
   }
@@ -913,17 +921,17 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
   const getStatusDesc = () => {
     const n = pro.name && pro.name !== 'undefined' ? pro.name : (lang==='es'?'El profesional':'The professional')
     return ({
-      working:       userRole==='pro' ? (lang==='es'?'Trabajando en el área':'Working on site') : (lang==='es'?'Realizando la labor acordada en tu ubicación':'Performing the agreed service'),
-      awaiting_deal: userRole==='pro'
+      working:       isOrderPro ? (lang==='es'?'Trabajando en el área':'Working on site') : (lang==='es'?'Realizando la labor acordada en tu ubicación':'Performing the agreed service'),
+      awaiting_deal: isOrderPro
         ? (lang==='es'?'Confirma el trato para comenzar a trabajar':'Confirm the deal to start working')
         : (lang==='es'?`${n} está acordando los detalles del trabajo`:`${n} is closing the deal`),
-      retreating:    userRole==='pro' ? (lang==='es'?'Te retiras del lugar':'Leaving the location') : (lang==='es'?'El profesional está saliendo de tu ubicación':'Professional is leaving your location'),
-      declined_done: userRole==='pro' ? (lang==='es'?'Trato declinado. Van retirándose.':'Deal declined. Van retreating.') : (lang==='es'?'El trato fue declinado. La van se retiró.':'Deal was declined. The van left.'),
+      retreating:    isOrderPro ? (lang==='es'?'Te retiras del lugar':'Leaving the location') : (lang==='es'?'El profesional está saliendo de tu ubicación':'Professional is leaving your location'),
+      declined_done: isOrderPro ? (lang==='es'?'Trato declinado. Van retirándose.':'Deal declined. Van retreating.') : (lang==='es'?'El trato fue declinado. La van se retiró.':'Deal was declined. The van left.'),
       done:          lang==='es'?'¡El servicio fue completado exitosamente!':'Service completed successfully!',
     }[workStatus] || (
-      status==='arrived'  ? (userRole==='pro' ? (lang==='es'?'Llegaste a la ubicación del cliente':'You arrived at the client location') : (lang==='es'?`${n} ha llegado a tu ubicación`:`${n} has arrived`)) :
-      status==='arriving' ? (userRole==='pro' ? (lang==='es'?'Tú estás llegando al destino':'You are arriving at the destination') : (lang==='es'?'¡Tu profesional está a la vuelta!':'Just around the corner!')) :
-      (userRole==='pro' ? (lang==='es'?`Te diriges hacia la ubicación de ${n}`:`Heading to ${n}'s location`) : (lang==='es'?`${n} está en camino`:`${n} is on the way`))
+      status==='arrived'  ? (isOrderPro ? (lang==='es'?'Llegaste a la ubicación del cliente':'You arrived at the client location') : (lang==='es'?`${n} ha llegado a tu ubicación`:`${n} has arrived`)) :
+      status==='arriving' ? (isOrderPro ? (lang==='es'?'Tú estás llegando al destino':'You are arriving at the destination') : (lang==='es'?'¡Tu profesional está a la vuelta!':'Just around the corner!')) :
+      (isOrderPro ? (lang==='es'?`Te diriges hacia la ubicación de ${n}`:`Heading to ${n}'s location`) : (lang==='es'?`${n} está en camino`:`${n} is on the way`))
     ))
   }
 
@@ -1205,11 +1213,11 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
           </div>
         )}
 
-        {/* ── Trato: PRO ve botones, CLIENTE solo mensaje ── */}
-        {(workStatus==='awaiting_deal' || tratoConfirming) && userRole==='pro' && (
+        {/* ── Trato: SOLO el profesional contratado ve botones; quien contrata solo ve espera ── */}
+        {(workStatus==='awaiting_deal' || tratoConfirming) && isOrderPro && (
           <div style={{ transition:'all 1.1s cubic-bezier(.4,0,.2,1)', transform:tratoConfirming?'scale(0.05) translateY(200px)':'scale(1) translateY(0)', opacity:tratoConfirming?0:1, transformOrigin:'center bottom' }}><TratoScreenPro lang={lang} proName={pro.name} onAccept={handleAccept} onDecline={handleDecline} /></div>
         )}
-        {workStatus==='awaiting_deal' && userRole!=='pro' && (
+        {workStatus==='awaiting_deal' && !isOrderPro && (
           <TratoScreenUser lang={lang} proName={pro.name} />
         )}
 
@@ -1232,8 +1240,8 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
                 <div className="tracking-avatar" style={{ background:pro.color }}>{pro.avatar}</div>
                 <div>
                   <p className="tracking-pro-name">{pro.name}</p>
-                  <p className="tracking-pro-cat">{userRole==='pro' ? (lang==='es'?'Cliente':'Client') : pro.category}</p>
-                  {userRole !== 'pro' && <div className="tracking-pro-rating">★ {pro.rating}<span className="tracking-verified">✓ {lang==='es'?'Verificado':'Verified'}</span></div>}
+                  <p className="tracking-pro-cat">{isOrderPro ? (lang==='es'?'Cliente':'Client') : pro.category}</p>
+                  {!isOrderPro && <div className="tracking-pro-rating">★ {pro.rating}<span className="tracking-verified">✓ {lang==='es'?'Verificado':'Verified'}</span></div>}
                 </div>
               </div>
               <div className="tracking-pro-actions" style={{ display: 'flex', gap: '6px' }}>
@@ -1350,8 +1358,8 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
               ))}
             </div>
 
-            {/* ── Acciones de tracking para el Pro ── */}
-            {workStatus==='tracking' && userRole==='pro' && status !== 'arrived' && (
+            {/* ── Acciones de tracking EXCLUSIVAS para el Profesional contratado (NUNCA para el cliente) ── */}
+            {workStatus==='tracking' && isOrderPro && !isDelivery && status !== 'arrived' && (
               <div style={{ marginTop: 16, display: 'flex', gap: 10 }}>
                 <button onClick={async () => {
                    let nextEta = eta + 10;
@@ -1371,7 +1379,7 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
             {workStatus==='working' && (
               <div className="tracking-info-box" style={{ background:'#F0FDF4', padding:16, borderRadius:12, textAlign:'center', border:'1px dashed #34D399' }}>
                 <p style={{ margin:0, fontSize:14, color:'#065F46', fontWeight:700 }}>
-                  {userRole==='pro'
+                  {isOrderPro
                     ? (lang==='es'?'🔧 Cuando termines ve a Pedidos → Ver orden activa → ¡Listo Patrón!':'🔧 When done go to Orders → View active order → Done Boss!')
                     : (lang==='es'?'🔧 El profesional está trabajando. Te notificaremos cuando termine.':'🔧 Professional is working. We will notify you when done.')
                   }
@@ -1379,7 +1387,7 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
               </div>
             )}
 
-            {workStatus==='done' && userRole==='user' && (
+            {workStatus==='done' && !isOrderPro && (
               <div className="tracking-done-actions">
                 {['approved', 'pending_cash', 'paid', 'verifying'].includes(paymentStatus) ? (
                   <button className="tracking-flow-btn pay-btn" style={{ background: '#94A3B8', cursor: 'not-allowed' }} disabled>
@@ -1393,7 +1401,7 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
               </div>
             )}
 
-            {workStatus==='done' && userRole==='pro' && (
+            {workStatus==='done' && isOrderPro && (
               <div className="tracking-done-actions">
                 <div className="tracking-info-box" style={{ background:'#ECFDF5', padding:16, borderRadius:12, textAlign:'center', border:'1px dashed #34D399', color:'#065F46' }}>
                   <p style={{ margin:0, fontSize:15, fontWeight:'bold' }}>{lang==='es'?'🎉 ¡Trabajo Completado!':'🎉 Work Completed!'}</p>

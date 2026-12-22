@@ -1190,18 +1190,27 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
     )
   }
 
-  const renderActions = (o) => (
+  const renderActions = (o) => {
+    const meUid = auth.currentUser?.uid || null
+    const isClientForOrder = Boolean(meUid && o.clientId && meUid === o.clientId)
+    const isProForOrder = Boolean(
+      !isClientForOrder && (
+        (meUid && o.proId && meUid === o.proId) ||
+        (!o.proId && !o.clientId && userRole === 'pro')
+      )
+    )
+    return (
     <div className="oc-actions">
       {['pending', 'confirmado', 'accepted', 'onway', 'arrived', 'trato'].includes(o.status) && (
         <button className="oc-btn track" onClick={()=>navigate('tracking',o)} style={{ width: '100%', marginBottom: 8 }}>📍 {T.track}</button>
       )}
-      {o.status==='onway'   && userRole==='pro'  && <button className="oc-btn trato" onClick={()=>advanceStatus(o.id,o.status)}>{T.status.arrived}</button>}
-      {o.status==='arrived' && userRole==='pro'  && <button className="oc-btn trato" onClick={()=>advanceStatus(o.id,o.status)}>{T.tratoHecho}</button>}
-      {o.status==='trato'   && userRole==='pro'  && <button className="oc-btn track" onClick={()=>advanceStatus(o.id,o.status)}>{T.status.working}</button>}
+      {o.status==='onway'   && isProForOrder && <button className="oc-btn trato" onClick={()=>advanceStatus(o.id,o.status)}>{T.status.arrived}</button>}
+      {o.status==='arrived' && isProForOrder && <button className="oc-btn trato" onClick={()=>advanceStatus(o.id,o.status)}>{T.tratoHecho}</button>}
+      {o.status==='trato'   && isProForOrder && <button className="oc-btn track" onClick={()=>advanceStatus(o.id,o.status)}>{T.status.working}</button>}
       {o.status==='working' && (
         <>
           <button className="oc-btn track" onClick={()=>navigate('tracking',o)} style={{ width: '100%', marginBottom: 8, background: '#FFF3EC', color: '#F26000', border: '1px solid currentColor' }}>📍 {T.track}</button>
-          {userRole === 'pro' ? (
+          {isProForOrder ? (
             <WorkingTimer
               startedAt={o.workingStartedAt || o.updatedAt || o.createdAt}
               lang={lang}
@@ -1218,13 +1227,13 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
           )}
         </>
       )}
-      {o.status==='pending' && userRole==='pro' && !isDeliveryOrder(o) && (
+      {o.status==='pending' && isProForOrder && !isDeliveryOrder(o) && (
         <div style={{ display:'flex', gap:8, width:'100%' }}>
           <button className="oc-btn decline" onClick={()=>setCancelTarget(o)} style={{ flex:1, background:'#FFF0F0', color:'#E31837', border:'1px solid currentColor' }}>{T.decline}</button>
           <button className="oc-btn listo"   onClick={() => setDetailsOrder(o)} style={{ flex:1 }}>{lang==='es'?'Aceptar Servicio':'Accept Service'}</button>
         </div>
       )}
-      {!['done', 'cancelled', 'working'].includes(o.status) && userRole!=='pro' && (
+      {!['done', 'cancelled', 'working'].includes(o.status) && !isProForOrder && (
         <button className="oc-btn cancel-outline" onClick={()=>setCancelTarget(o)} style={{ width:'100%', marginTop: 4 }}>{lang==='es'?'Cancelar Pedido':'Cancel Order'}</button>
       )}
       {isOrderActiveForCommunication(o) && o.otherUid && (
@@ -1240,10 +1249,10 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
           </button>
         </div>
       )}
-      {o.paymentStatus==='verifying' && userRole==='pro' && (
+      {o.paymentStatus==='verifying' && isProForOrder && (
         <button className="oc-btn trato" onClick={()=>setVerifyingOrder(o)} style={{ background:'#ECFDF5', color:'#10B981', borderColor:'#A7F3D0', fontWeight:'bold' }}>👁️ Ver Recibo (Pago)</button>
       )}
-      {o.status==='done' && userRole!=='pro' && (
+      {o.status==='done' && !isProForOrder && (
         PAID_STATUSES.includes(o.paymentStatus) ? (
           <button className="oc-btn listo" style={{ background:'#94A3B8', cursor:'not-allowed', marginBottom:8 }} disabled>
             💳 {lang==='es'?'Trabajo Pago':'Work Paid'}
@@ -1263,11 +1272,12 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
           🧾 {lang==='es'?'Ver Factura Oficial: Listo Patrón':'View Official Invoice: Listo Patrón'}
         </button>
       )}
-      {o.status==='done' && !o.rated && userRole!=='pro' && RATEABLE_PAYS.includes(o.paymentStatus) && <button className="oc-btn review" onClick={()=>setReviewOrder(o)}>{T.review}</button>}
+      {o.status==='done' && !o.rated && !isProForOrder && RATEABLE_PAYS.includes(o.paymentStatus) && <button className="oc-btn review" onClick={()=>setReviewOrder(o)}>{T.review}</button>}
       {o.status==='done' && o.rated && <span className="oc-rated">⭐ {T.rated}</span>}
       {getStoreBtn(o)}
     </div>
-  )
+    )
+  }
 
   return (
     <div className="orders-page">
