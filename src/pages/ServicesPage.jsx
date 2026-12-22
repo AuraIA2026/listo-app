@@ -1,6 +1,14 @@
-import { useState, useEffect } from 'react'
-import { collection, query, where, getDocs } from 'firebase/firestore'
+import { useState, useEffect, useMemo } from 'react'
+import { collection, query, where, or, onSnapshot } from 'firebase/firestore'
 import { db } from '../firebase'
+import {
+  getProCategoryInfo,
+  matchesProSearch,
+  getUserCityInfo,
+  proMatchesCity,
+  computeProAvailability,
+  getProStatusBadgeText,
+} from '../utils/proSearch'
 import './ServicesPage.css'
 
 const CategorySvgIcon = ({ id, active }) => {
@@ -192,112 +200,134 @@ export default function ServicesPage({ lang = 'es', navigate, userData }) {
   const [search,         setSearch]         = useState('')
   const [onlyAvailable,  setOnlyAvailable]  = useState(false)
   const [sortBy,         setSortBy]         = useState('all') // all | topRated | nearest
-  const [professionals,  setProfessionals]  = useState([])
-  const [loading,        setLoading]        = useState(true)
+  const [rawProfessionals, setRawProfessionals] = useState([])
+  const [busyProIds,       setBusyProIds]       = useState(() => new Set())
+  const [loading,          setLoading]          = useState(true)
 
   const cats = categories[lang]
   const T    = txt[lang]
 
   useEffect(() => {
-    const fetchPros = async () => {
-      try {
-        setLoading(true)
-        const q = query(collection(db, 'users'), where('role', '==', 'professional'))
-        const querySnapshot = await getDocs(q)
-        const pros = []
-        const isProComplete = (data) => {
-          if (!data) return false;
-          const vf = data.verificacion || {};
-          const vfDocs = vf.docs || {};
-          const hasFront = Boolean(vfDocs.cedulaFrontal || data.cedulaFrontal);
-          const hasBack  = Boolean(vfDocs.cedulaTrasera || data.cedulaTrasera);
-          const hasSelfie = Boolean(vfDocs.selfie || data.selfie);
-          const hasConducta = Boolean(vfDocs.buenaConducta || data.buenaConducta);
-          const hasProf = Boolean(data.category || vf.especialidad || data.especialidad);
-          const hasAllDocs = hasFront && hasBack && hasSelfie && hasConducta && hasProf;
-          const isApproved = vf.estado === 'aprobada' || vf.estado === 'verificado' || data.approved === true;
-          return Boolean(hasAllDocs && isApproved);
-        };
-
-        querySnapshot.forEach((doc) => {
-          const data = doc.data()
-          // Filtro estricto: Solo mostrar si completó el perfil y tiene plan activo o contratos
-          const isComplete = isProComplete(data)
-          const hasPlan = Boolean(data.planStatus === 'active')
-          const hasContracts = Boolean(data.contracts && data.contracts > 0)
-          if (!isComplete || (!hasPlan && !hasContracts)) return;
-          
-          pros.push({
-            id: doc.id,
-            name: data.name || data.displayName || 'Profesional',
-            category: data.specialty || data.category || 'all',
-            rating: data.rating || 0.0,
-            reviews: data.reviews || 0,
-            price: data.basePrice || 'RD$0/hr',
-            location: data.verificacion?.municipio || data.verificacion?.provincia || data.city || data.location || 'República Dominicana',
-            experience: data.experience || '1 año',
-            available: isComplete && data.available !== false,
-            photo: data.photoURL || data.avatar || null,
-            avatar: (data.name || 'P').substring(0,2).toUpperCase(),
-            phone: data.phone || data.telefono || '',
-            ...data
-          })
-        })
-        
-        // Unificar con 'pro' (algunos podrían tener role 'pro' en vez de 'professional')
-        const q2 = query(collection(db, 'users'), where('role', '==', 'pro'))
-        const querySnapshot2 = await getDocs(q2)
-        querySnapshot2.forEach((doc) => {
-          const data = doc.data()
-          
-          const isComplete = isProComplete(data)
-          const hasPlan = Boolean(data.planStatus === 'active')
-          const hasContracts = Boolean(data.contracts && data.contracts > 0)
-          if (!isComplete || (!hasPlan && !hasContracts)) return;
-
-          if (!pros.find(p => p.id === doc.id)) {
-            pros.push({
-              id: doc.id,
-              name: data.name || data.displayName || 'Profesional',
-              category: data.specialty || data.category || 'all',
-              rating: data.rating || 0.0,
-              reviews: data.reviews || 0,
-              price: data.basePrice || 'RD$0/hr',
-              location: data.verificacion?.municipio || data.verificacion?.provincia || data.city || data.location || 'República Dominicana',
-              experience: data.experience || '1 año',
-              available: isComplete && data.available !== false,
-              photo: data.photoURL || data.avatar || null,
-              avatar: (data.name || 'P').substring(0,2).toUpperCase(),
-              phone: data.phone || data.telefono || '',
-              ...data
-            })
-          }
-        })
-
-        setProfessionals(pros)
-      } catch (error) {
-        console.error("Error fetching professionals:", error)
-      } finally {
-        setLoading(false)
-      }
-    }
-    fetchPros()
+    const qBusy = query(
+      collection(db, 'orders'),
+      where('status', 'in', ['accepted', 'confirmado', 'onway', 'arrived', 'trato', 'working'])
+    )
+    const unsubBusy = onSnapshot(qBusy, (snap) => {
+      const busy = new Set()
+      snap.forEach((d) => {
+        const data = d.data()
+        if (data.type === 'delivery' || data.fulfillmentType === 'pickup' || data.source === 'pedidos_listo') return
+        if (data.proId) busy.add(data.proId)
+      })
+      setBusyProIds(busy)
+    }, () => {})
+    return () => unsubBusy()
   }, [])
+
+  useEffect(() => {
+    setLoading(true)
+    const q = query(
+      collection(db, 'users'),
+      or(
+        where('type', '==', 'pro'),
+        where('role', '==', 'professional'),
+        where('role', '==', 'pro'),
+        where('verificacion.estado', '==', 'aprobada'),
+        where('verificacion.estado', '==', 'verificado')
+      )
+    )
+    const unsub = onSnapshot(q, (querySnapshot) => {
+      const pros = []
+      const seen = new Set()
+      querySnapshot.forEach((docSnap) => {
+        if (seen.has(docSnap.id)) return
+        seen.add(docSnap.id)
+        const data = docSnap.data()
+        if (!data || data.role === 'admin' || data.isAdmin === true) return
+        const rawCategory = data.specialty || data.category || data.especialidad || data.verificacion?.especialidad || ''
+        if (!rawCategory) return
+
+        pros.push({
+          id: docSnap.id,
+          name: data.name || data.displayName || 'Profesional',
+          category: rawCategory,
+          especialidad: data.especialidad || data.verificacion?.especialidad || rawCategory,
+          rating: Number(data.rating || 0),
+          reviews: Number(data.reviews || data.reviewsCount || 0),
+          price: data.basePrice || 'RD$0/hr',
+          location: data.verificacion?.municipio || data.verificacion?.provincia || data.city || data.ciudad || data.location || 'República Dominicana',
+          city: data.city || data.ciudad || data.municipio || data.verificacion?.municipio || '',
+          municipio: data.municipio || data.verificacion?.municipio || '',
+          provincia: data.provincia || data.verificacion?.provincia || '',
+          sector: data.sector || data.verificacion?.sector || '',
+          verificacion: data.verificacion || null,
+          experience: data.experience || '1 año',
+          rawAvailable: data.available,
+          busy: data.busy === true,
+          status: data.status || null,
+          currentPlan: data.currentPlan || data.planId || data.plan || 'basico',
+          planStatus: data.planStatus || null,
+          contracts: Number(data.contracts || 0),
+          photo: data.photoURL || data.avatar || null,
+          avatar: (data.name || 'P').substring(0, 2).toUpperCase(),
+        })
+      })
+      setRawProfessionals(pros)
+      setLoading(false)
+    }, (error) => {
+      console.error('Error fetching professionals:', error)
+      setLoading(false)
+    })
+    return () => unsub()
+  }, [])
+
+  const professionals = useMemo(() => {
+    return rawProfessionals.map((p) => {
+      const { availabilityStatus, available } = computeProAvailability(
+        {
+          available: p.rawAvailable,
+          busy: p.busy,
+          status: p.status,
+          currentPlan: p.currentPlan,
+          planStatus: p.planStatus,
+          contracts: p.contracts,
+        },
+        p.id,
+        busyProIds
+      )
+      return { ...p, available, availabilityStatus }
+    })
+  }, [rawProfessionals, busyProIds])
+
+  const userCity = useMemo(() => getUserCityInfo(userData, 'all'), [userData])
+  const statusOrder = { available: 0, busy: 1, inactive: 2 }
 
   const filtered = professionals
     .filter(p => {
       if (userData?.blockedUsers?.includes(p.id)) return false
-      const matchCat    = activeCategory === 'all' || p.category === activeCategory
-      const s = (search || '').toLowerCase()
-      const matchSearch = (p.name || '').toLowerCase().includes(s) ||
-                          (p.location || '').toLowerCase().includes(s)
-      const matchAvail  = !onlyAvailable || p.available
-      return matchCat && matchSearch && matchAvail
+      const hasQuery = search.trim().length > 0
+      const matchSearch = matchesProSearch(p, search)
+      if (!matchSearch) return false
+      if (!hasQuery && activeCategory !== 'all') {
+        const mapped = getProCategoryInfo(p.category).mappedId
+        const activeMapped = getProCategoryInfo(activeCategory).mappedId
+        if (mapped !== activeMapped && p.category !== activeCategory) return false
+      }
+      const matchAvail = !onlyAvailable || p.available
+      return matchAvail
     })
     .sort((a, b) => {
+      if (userCity.key) {
+        const cityA = proMatchesCity(a, userCity.key) ? 1 : 0
+        const cityB = proMatchesCity(b, userCity.key) ? 1 : 0
+        if (cityA !== cityB) return cityB - cityA
+      }
+      const stA = statusOrder[a.availabilityStatus] ?? 2
+      const stB = statusOrder[b.availabilityStatus] ?? 2
+      if (stA !== stB) return stA - stB
       if (sortBy === 'topRated') return b.rating - a.rating
       if (sortBy === 'nearest')  return a.location.localeCompare(b.location)
-      return 0
+      return b.rating - a.rating
     })
 
   return (
@@ -404,7 +434,7 @@ export default function ServicesPage({ lang = 'es', navigate, userData }) {
                 </div>
               )}
               <span className={`status-badge ${pro.available ? 'avail' : 'busy'}`}>
-                {pro.available ? T.available : T.busy}
+                {getProStatusBadgeText(pro.availabilityStatus, lang)}
               </span>
             </div>
 

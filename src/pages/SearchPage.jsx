@@ -1,8 +1,16 @@
-import { useState, useEffect, useRef } from 'react'
-import { collection, query, where, getDocs, doc, getDoc, addDoc, serverTimestamp, onSnapshot } from 'firebase/firestore'
+import { useState, useEffect, useRef, useMemo } from 'react'
+import { collection, query, where, or, getDocs, doc, getDoc, addDoc, serverTimestamp, onSnapshot } from 'firebase/firestore'
 import { db } from '../firebase'
 import { CATEGORIES, FILTERS, ALL_SUBCATEGORIES, PROVINCES_LIST } from '../categories'
 import { detectGpsLocation } from '../utils/gpsLocation'
+import {
+  getProCategoryInfo,
+  matchesProSearch,
+  getUserCityInfo,
+  proMatchesCity,
+  computeProAvailability,
+  getProStatusBadgeText,
+} from '../utils/proSearch'
 import LocalesCarrusel from '../locales/LocalesCarrusel'  // ✅ importado
 import VIPSection, { isProVip, getProTier } from '../components/VIPSection'
 import HistoriasCarrusel from '../components/HistoriasCarrusel'
@@ -748,7 +756,8 @@ export default function SearchPage({ lang = 'es', navigate, initialCategory = 'a
   const [search,            setSearch]            = useState('')
   const [quickFilter,       setQuickFilter]       = useState('all')
   const [sortBy,            setSortBy]            = useState('all')
-  const [professionals,     setProfessionals]     = useState([])
+  const [rawProfessionals,  setRawProfessionals]  = useState([])
+  const [busyProIds,        setBusyProIds]        = useState(() => new Set())
   const [loading,           setLoading]           = useState(true)
   const [foodProducts,      setFoodProducts]      = useState([])
   const [foodStores,        setFoodStores]        = useState([])
@@ -933,64 +942,134 @@ export default function SearchPage({ lang = 'es', navigate, initialCategory = 'a
     return () => clearInterval(t);
   }, [lang, searchPlaceholders.length]);
 
+  // ── Escuchar órdenes activas en vivo para marcar automáticamente a los profesionales OCUPADOS ──
   useEffect(() => {
-    const fetchProfessionals = async () => {
-      setLoading(true)
-      try {
-        const isProComplete = (d) => {
-          if (!d) return false;
-          const vf = d.verificacion || {};
-          const vfDocs = vf.docs || {};
-          const hasFront = Boolean(vfDocs.cedulaFrontal || d.cedulaFrontal);
-          const hasBack  = Boolean(vfDocs.cedulaTrasera || d.cedulaTrasera);
-          const hasSelfie = Boolean(vfDocs.selfie || d.selfie);
-          const hasConducta = Boolean(vfDocs.buenaConducta || d.buenaConducta);
-          const hasProf = Boolean(d.category || vf.especialidad || d.especialidad);
-          const hasAllDocs = hasFront && hasBack && hasSelfie && hasConducta && hasProf;
-          const isApproved = vf.estado === 'aprobada' || vf.estado === 'verificado' || d.approved === true;
-          return Boolean(hasAllDocs && isApproved);
-        };
-
-        const q = query(collection(db, 'users'), where('type', '==', 'pro'))
-        const querySnapshot = await getDocs(q)
-        const prosList = []
-        querySnapshot.forEach((docSnap) => {
-          const data = docSnap.data()
-
-          // ─ Filtro estricto: Solo mostrar si completó el perfil y tiene plan activo o contratos
-          const isComplete = isProComplete(data)
-          const hasPlan = Boolean(data.planStatus === 'active')
-          const hasContracts = Boolean(data.contracts && data.contracts > 0)
-          if (!isComplete || (!hasPlan && !hasContracts)) return;
-
-          const reviewsCount = Number(data.reviews || data.reviewsCount || data.numReviews || 0);
-          const realRating = reviewsCount > 0 ? Number(data.rating || 0) : 0.0;
-
-          prosList.push({
-            id:         docSnap.id,
-            name:       data.name       || 'Sin nombre',
-            category:   data.category   || data.especialidad || data.verificacion?.especialidad || '',
-            rating:     realRating,
-            reviews:    reviewsCount,
-            location:   data.verificacion?.municipio || data.verificacion?.provincia || data.city || data.location || 'República Dominicana',
-            experience: data.experience || '1 año',
-            avatar:     (data.name || 'P').substring(0, 2).toUpperCase(),
-            available:  data.available !== false,
-            photoURL:   data.photoURL   || null,
-            phone:      data.phone      || null,
-            currentPlan: data.currentPlan || data.planId || data.plan || 'basico',
-            isVerified: Boolean(data.verificacion?.estado === 'aprobada' || data.verificacion?.estado === 'verificado'),
-          })
-        })
-        setProfessionals(prosList)
-      } catch (err) {
-        console.error('Error fetching pros: ', err)
-      } finally {
-        setLoading(false)
-      }
-    }
-    fetchProfessionals()
+    const qBusy = query(
+      collection(db, 'orders'),
+      where('status', 'in', ['accepted', 'confirmado', 'onway', 'arrived', 'trato', 'working'])
+    )
+    const unsubBusy = onSnapshot(qBusy, (snap) => {
+      const busy = new Set()
+      snap.forEach((docSnap) => {
+        const d = docSnap.data()
+        if (d.type === 'delivery' || d.fulfillmentType === 'pickup' || d.source === 'pedidos_listo') return
+        if (d.proId) busy.add(d.proId)
+      })
+      setBusyProIds(busy)
+    }, () => {})
+    return () => unsubBusy()
   }, [])
+
+  // ── Escuchar TODOS los profesionales en tiempo real (activos, ocupados y no activos) ──
+  useEffect(() => {
+    setLoading(true)
+    const q = query(
+      collection(db, 'users'),
+      or(
+        where('type', '==', 'pro'),
+        where('role', '==', 'professional'),
+        where('role', '==', 'pro'),
+        where('verificacion.estado', '==', 'aprobada'),
+        where('verificacion.estado', '==', 'verificado')
+      )
+    )
+
+    const unsub = onSnapshot(q, (querySnapshot) => {
+      const prosList = []
+      const seen = new Set()
+      querySnapshot.forEach((docSnap) => {
+        if (seen.has(docSnap.id)) return
+        seen.add(docSnap.id)
+        const data = docSnap.data()
+        if (!data) return
+        if (data.role === 'admin' || data.isAdmin === true) return
+
+        const rawCategory = data.category || data.especialidad || data.verificacion?.especialidad || data.specialty || ''
+        if (!rawCategory) return
+
+        const reviewsCount = Number(data.reviews || data.reviewsCount || data.reviewCount || data.numReviews || 0)
+        const realRating = reviewsCount > 0 ? Number(data.rating || 0) : 0.0
+
+        const locationCandidates = [
+          data.verificacion?.municipio || data.municipio || data.ciudad || data.city,
+          data.verificacion?.provincia || data.provincia,
+          data.sector || data.verificacion?.sector,
+          data.location,
+        ].filter(Boolean)
+        const cleanLocs = locationCandidates.filter(str => {
+          const s = String(str).trim().toLowerCase()
+          return s && s !== 'rd' && s !== 'rep. dominicana' && s !== 'república dominicana' && s !== 'rep dominicana'
+        })
+        const finalLocation = cleanLocs.length > 0
+          ? Array.from(new Set(cleanLocs.map(s => String(s).trim()))).slice(0, 2).join(', ')
+          : 'República Dominicana'
+
+        prosList.push({
+          id:           docSnap.id,
+          uid:          docSnap.id,
+          name:         data.name || data.verificacion?.nombre || 'Sin nombre',
+          category:     rawCategory,
+          especialidad: data.especialidad || data.verificacion?.especialidad || rawCategory,
+          rating:       realRating,
+          reviews:      reviewsCount,
+          location:     finalLocation,
+          city:         data.city || data.ciudad || data.municipio || data.verificacion?.municipio || '',
+          ciudad:       data.ciudad || data.city || data.municipio || data.verificacion?.municipio || '',
+          municipio:    data.municipio || data.verificacion?.municipio || '',
+          provincia:    data.provincia || data.verificacion?.provincia || '',
+          sector:       data.sector || data.verificacion?.sector || '',
+          verificacion: data.verificacion || null,
+          experience:   data.experience || data.verificacion?.experiencia || '1 año',
+          avatar:       (data.name || 'P').substring(0, 2).toUpperCase(),
+          rawAvailable: data.available,
+          busy:         data.busy === true,
+          status:       data.status || null,
+          planStatus:   data.planStatus || null,
+          contracts:    Number(data.contracts || 0),
+          contractsUsed: Number(data.contractsUsed || 0),
+          photoURL:     data.photoURL || data.avatar || data.profilePic || data.verificacion?.docs?.selfie || null,
+          bio:          data.bio || data.description || '',
+          services:     data.services || null,
+          coords:       data.coords || null,
+          currentPlan:  data.currentPlan || data.planId || data.plan || 'basico',
+          isVerified:   Boolean(data.verificacion?.estado === 'aprobada' || data.verificacion?.estado === 'verificado' || data.approved === true),
+        })
+      })
+      setRawProfessionals(prosList)
+      setLoading(false)
+    }, (err) => {
+      console.error('Error fetching pros: ', err)
+      setLoading(false)
+    })
+
+    return () => unsub()
+  }, [])
+
+  // Combinar profesionales con estado en vivo (Activo / Ocupado / No activo)
+  const professionals = useMemo(() => {
+    return rawProfessionals.map((p) => {
+      const { availabilityStatus, available } = computeProAvailability(
+        {
+          available: p.rawAvailable,
+          busy: p.busy,
+          status: p.status,
+          currentPlan: p.currentPlan,
+          planStatus: p.planStatus,
+          contracts: p.contracts,
+        },
+        p.id,
+        busyProIds
+      )
+      return {
+        ...p,
+        available,
+        availabilityStatus, // 'available' | 'busy' | 'inactive'
+      }
+    })
+  }, [rawProfessionals, busyProIds])
+
+  const userCity = useMemo(() => getUserCityInfo(userData, activeProvince), [userData, activeProvince])
+  const hasSearchQuery = search.trim().length > 0
 
   const handleCategoryClick = (catId) => {
     if (catId === 'all') {
@@ -1002,41 +1081,52 @@ export default function SearchPage({ lang = 'es', navigate, initialCategory = 'a
 
   const handleSubcategoryClick = (subId) => { setActiveSubcategory(subId); setOpenCategory(null) }
 
-  const getMappedProCatId = (catString) => {
-    if (!catString) return 'all'
-    const cleanStr = catString.toLowerCase()
-    const allSubs = CATEGORIES.flatMap(c => c.subcategories)
-    const foundSub = allSubs.find(s => s.id === cleanStr || s.labelEn.toLowerCase() === cleanStr)
-    if (foundSub) return foundSub.id
-    const foundMain = CATEGORIES.find(c => c.id === cleanStr || c.labelEn.toLowerCase() === cleanStr)
-    if (foundMain) return foundMain.id
-    return catString
-  }
+  const getMappedProCatId = (catString) => getProCategoryInfo(catString).mappedId
 
   const currentCat = CATEGORIES.find(c => c.id === activeCategory)
+
+  const statusOrder = { available: 0, busy: 1, inactive: 2 }
 
   const filtered = professionals
     .filter(p => {
       if (userData?.blockedUsers?.includes(p.id)) return false
-      
-      const mappedCat  = getMappedProCatId(p.category)
-      const isSubInMain = currentCat && currentCat.subcategories.some(s => s.id === mappedCat)
-      const matchCat   = activeCategory === 'all' || mappedCat === activeCategory || mappedCat === activeSubcategory || isSubInMain
-      const matchSearch = p.name.toLowerCase().includes(search.toLowerCase()) || p.location.toLowerCase().includes(search.toLowerCase())
-      
-      const matchProvince = activeProvince === 'all' || 
-        p.location.toLowerCase().includes(activeProvince.toLowerCase()) ||
-        (p.verificacion?.provincia && p.verificacion.provincia.toLowerCase().includes(activeProvince.toLowerCase())) ||
-        (p.verificacion?.municipio && p.verificacion.municipio.toLowerCase().includes(activeProvince.toLowerCase()))
-      
+
+      // Si el usuario escribe en el buscador (ej: "electricista"), buscar en TODAS las profesiones/categorías
+      const matchSearch = matchesProSearch(p, search)
+      if (!matchSearch) return false
+
+      if (!hasSearchQuery) {
+        const mappedCat = getMappedProCatId(p.category)
+        const isSubInMain = currentCat && currentCat.subcategories.some(s => s.id === mappedCat)
+        const matchSub = activeSubcategory === 'all' || mappedCat === activeSubcategory
+        const matchCat = activeCategory === 'all' || mappedCat === activeCategory || isSubInMain
+        if (!matchCat || !matchSub) return false
+      }
+
+      const matchProvince = activeProvince === 'all' || proMatchesCity(p, activeProvince)
+      if (!matchProvince) return false
+
       let matchPill = true
       if (quickFilter === 'available') matchPill = p.available === true
       if (quickFilter === 'topRated' || quickFilter === 'stars45') matchPill = Number(p.rating || 0) >= 4.5
       if (quickFilter === 'premium') matchPill = (p.currentPlan || '').toLowerCase().includes('vip') || (p.currentPlan || '').toLowerCase().includes('platinum') || (p.currentPlan || '').toLowerCase().includes('elite')
 
-      return matchCat && matchSearch && matchPill && matchProvince
+      return matchPill
     })
     .sort((a, b) => {
+      // 1. Priorizar siempre los de la ciudad del usuario primero
+      if (userCity.key) {
+        const cityA = proMatchesCity(a, userCity.key) ? 1 : 0
+        const cityB = proMatchesCity(b, userCity.key) ? 1 : 0
+        if (cityA !== cityB) return cityB - cityA
+      }
+
+      // 2. Activos primero, luego Ocupados, luego No activos
+      const stA = statusOrder[a.availabilityStatus] ?? 2
+      const stB = statusOrder[b.availabilityStatus] ?? 2
+      if (stA !== stB) return stA - stB
+
+      // 3. Orden secundario elegido
       if (quickFilter === 'mostHired' || sortBy === 'mostHired') {
         const jobsA = (a.contractsUsed || 0) + (a.reviews || 0)
         const jobsB = (b.contractsUsed || 0) + (b.reviews || 0)
@@ -1046,15 +1136,13 @@ export default function SearchPage({ lang = 'es', navigate, initialCategory = 'a
         return (b.rating || 0) - (a.rating || 0)
       }
       if (quickFilter === 'nearest' || sortBy === 'nearest') {
-        if (activeProvince !== 'all') {
-          const matchA = a.location.toLowerCase().includes(activeProvince.toLowerCase()) ? 1 : 0
-          const matchB = b.location.toLowerCase().includes(activeProvince.toLowerCase()) ? 1 : 0
-          if (matchA !== matchB) return matchB - matchA
-        }
         return a.location.localeCompare(b.location)
       }
       return (b.rating || 0) - (a.rating || 0)
     })
+
+  const activeProsList = filtered.filter(p => p.availabilityStatus === 'available')
+  const unavailableProsList = filtered.filter(p => p.availabilityStatus !== 'available')
 
   const vipProsList = professionals
     .filter(p => isProVip(p) && Number(p.reviews || 0) > 0 && Number(p.rating || 0) >= 4.9)
@@ -1260,38 +1348,41 @@ export default function SearchPage({ lang = 'es', navigate, initialCategory = 'a
         </div>
       )}
 
-      {/* ── CARRUSEL DE HISTORIAS DE TRABAJOS REALIZADOS (STORIES 24H) ── */}
-      <HistoriasCarrusel
-        hideRibbon={true} 
-        userData={userData} 
-        isPro={userRole === 'pro'} 
-        onHirePro={(proId) => { 
-          const proObj = (professionals || []).find(p => p.id === proId) || { id: proId }; 
-          navigate('proProfile', proObj); 
-        }} 
-        navigate={navigate}
-      />
+      {/* ── CARRUSEL DE HISTORIAS, VIP Y BANNERS (se ocultan al escribir en el buscador para ver resultados de inmediato) ── */}
+      {!hasSearchQuery && (
+        <>
+          <HistoriasCarrusel
+            hideRibbon={true} 
+            userData={userData} 
+            isPro={userRole === 'pro'} 
+            onHirePro={(proId) => { 
+              const proObj = (professionals || []).find(p => p.id === proId) || { id: proId }; 
+              navigate('proProfile', proObj); 
+            }} 
+            navigate={navigate}
+          />
 
-      {/* ── CARRUSEL ÉPICO VIP DE PROFESIONALES DESTACADOS (ENCIMA DEL CUADRO MAMEY) ── */}
-      <VIPSection 
-        realVipPros={vipProsList} 
-        lang={lang} 
-        navigate={navigate} 
-        sectionTitle={lang === 'es' ? '👑 NUESTROS VIP' : '👑 OUR VIPs'}
-        sectionSub={lang === 'es' ? 'Profesionales preparados para cumplir todas tus necesidades' : 'Professionals ready to fulfill all your needs'}
-        showSeeAll={false}
-        strictVipOnly={true}
-        getProStoryData={getProStoryData}
-        onOpenStory={handleOpenStoryViewer}
-        userData={userData}
-        hideVideo={true}
-      />
+          <VIPSection 
+            realVipPros={vipProsList} 
+            lang={lang} 
+            navigate={navigate} 
+            sectionTitle={lang === 'es' ? '👑 NUESTROS VIP' : '👑 OUR VIPs'}
+            sectionSub={lang === 'es' ? 'Profesionales preparados para cumplir todas tus necesidades' : 'Professionals ready to fulfill all your needs'}
+            showSeeAll={false}
+            strictVipOnly={true}
+            getProStoryData={getProStoryData}
+            onOpenStory={handleOpenStoryViewer}
+            userData={userData}
+            hideVideo={true}
+          />
 
-      <PromoBanner lang={lang} userRole={userRole} />
-      <ProDelMes lang={lang} navigate={navigate} userRole={userRole} />
+          <PromoBanner lang={lang} userRole={userRole} />
+          <ProDelMes lang={lang} navigate={navigate} userRole={userRole} />
 
-      {/* ── ALERTA INTELIGENTE DE PLAN Y CONTRATOS PARA PROFESIONALES ── */}
-      <ProPlanAlertWidget userData={userData} onOpenPlanModal={() => openWebPlanPage()} />
+          {/* ── ALERTA INTELIGENTE DE PLAN Y CONTRATOS PARA PROFESIONALES ── */}
+          <ProPlanAlertWidget userData={userData} onOpenPlanModal={() => openWebPlanPage()} />
+        </>
+      )}
 
       <div className="pill-filters" style={{ display: 'flex', gap: '8px', overflowX: 'auto', alignItems: 'center' }}>
         <button className={`pill-btn ${quickFilter === 'all' ? 'active' : ''}`} onClick={() => setQuickFilter('all')}>
@@ -1417,8 +1508,44 @@ export default function SearchPage({ lang = 'es', navigate, initialCategory = 'a
         )}
       </div>
 
-      <div className="results-bar">
-        {!loading && <span className="results-count">{filtered.length} {T.results}</span>}
+      <div className="results-bar" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        {!loading && (
+          <>
+            <span className="results-count">
+              {hasSearchQuery
+                ? (lang === 'es'
+                  ? `🔍 "${search.trim()}": ${filtered.length} ${T.results}`
+                  : `🔍 "${search.trim()}": ${filtered.length} ${T.results}`)
+                : `${filtered.length} ${T.results}`}
+            </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 11.5, fontWeight: 800, padding: '3px 9px', borderRadius: 999, background: '#ECFDF5', color: '#059669', border: '1px solid #A7F3D0' }}>
+                🟢 {activeProsList.length} {lang === 'es' ? 'Activos' : 'Active'}
+              </span>
+              <span style={{ fontSize: 11.5, fontWeight: 800, padding: '3px 9px', borderRadius: 999, background: '#FEF2F2', color: '#B91C1C', border: '1px solid #FECACA' }}>
+                🔴 {unavailableProsList.length} {lang === 'es' ? 'Ocupados / No activos' : 'Busy / Inactive'}
+              </span>
+              {userCity.key && activeProvince === 'all' && (
+                <button
+                  type="button"
+                  onClick={() => setActiveProvince(userCity.key)}
+                  style={{ fontSize: 11.5, fontWeight: 800, padding: '3px 10px', borderRadius: 999, background: '#FFF3EC', color: '#F26000', border: '1px solid #FDBA74', cursor: 'pointer' }}
+                >
+                  📍 {lang === 'es' ? `Solo ${userCity.label}` : `Only ${userCity.label}`}
+                </button>
+              )}
+              {activeProvince !== 'all' && (
+                <button
+                  type="button"
+                  onClick={() => setActiveProvince('all')}
+                  style={{ fontSize: 11.5, fontWeight: 800, padding: '3px 10px', borderRadius: 999, background: '#1E293B', color: '#FFFFFF', border: 'none', cursor: 'pointer' }}
+                >
+                  ✕ {userCity.label} ({lang === 'es' ? 'Ver todas' : 'Show all'})
+                </button>
+              )}
+            </div>
+          </>
+        )}
       </div>
 
       {viewMode === 'map' ? (
@@ -1465,6 +1592,10 @@ export default function SearchPage({ lang = 'es', navigate, initialCategory = 'a
       ) : (
         <div className="professionals-grid">
           {filtered.map((pro, i) => {
+          const prevPro = i > 0 ? filtered[i - 1] : null
+          const showActiveHeader = pro.availabilityStatus === 'available' && i === 0 && (hasSearchQuery || unavailableProsList.length > 0)
+          const showUnavailableHeader = pro.availabilityStatus !== 'available' && (!prevPro || prevPro.availabilityStatus === 'available')
+          const inUserCity = Boolean(userCity.key && proMatchesCity(pro, userCity.key))
           const mappedCat = getMappedProCatId(pro.category)
           const allSubs   = CATEGORIES.flatMap(c => c.subcategories)
           const subCat    = allSubs.find(s => s.id === mappedCat)
@@ -1476,13 +1607,35 @@ export default function SearchPage({ lang = 'es', navigate, initialCategory = 'a
           const isPlatinum = proTier === 'platinum';
           const isGold = proTier === 'gold';
 
+          const sectionHeaderEl = showActiveHeader ? (
+            <div key={`hdr-active-${pro.id}`} style={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 12px', borderRadius: 12, background: '#ECFDF5', border: '1px solid #A7F3D0', marginTop: 4 }}>
+              <span style={{ fontSize: 13, fontWeight: 900, color: '#065F46' }}>
+                🟢 {lang === 'es' ? 'Activos y disponibles ahora' : 'Active & available now'} ({activeProsList.length})
+              </span>
+              {userCity.label && (
+                <span style={{ fontSize: 11, fontWeight: 800, color: '#047857' }}>📍 {userCity.label}</span>
+              )}
+            </div>
+          ) : showUnavailableHeader ? (
+            <div key={`hdr-unavail-${pro.id}`} style={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 12px', borderRadius: 12, background: '#FEF2F2', border: '1px solid #FECACA', marginTop: i > 0 ? 12 : 4 }}>
+              <span style={{ fontSize: 13, fontWeight: 900, color: '#991B1B' }}>
+                🔴 {lang === 'es' ? 'Ocupados o no activos' : 'Busy or inactive'} ({unavailableProsList.length})
+              </span>
+              <span style={{ fontSize: 11, fontWeight: 700, color: '#B91C1C' }}>
+                {lang === 'es' ? 'Mostrando todos en la lista' : 'Showing all in list'}
+              </span>
+            </div>
+          ) : null
+
           // ── FOTOS GRANDES RESERVADAS EXCLUSIVAMENTE PARA PROFESIONALES VIP ──
           if (isVip) {
             const sData = getProStoryData(pro)
             const hasStory = Boolean(sData && sData.stories && sData.stories.length > 0)
 
             return (
-              <div key={pro.id} className="pro-card-premium" style={{ animationDelay:`${i * 0.06}s` }} onClick={() => navigate('proProfile', pro)}>
+              <div key={pro.id} style={{ display: 'contents' }}>
+              {sectionHeaderEl}
+              <div className="pro-card-premium" style={{ animationDelay:`${i * 0.06}s`, opacity: pro.available ? 1 : 0.88 }} onClick={() => navigate('proProfile', pro)}>
                 <div className="premium-photo-wrap" style={{ position: 'relative' }}>
                   <div className="listo-brand-watermark" style={{ top: '12px', right: '12px' }}>
                     <img src={logoListo} alt="Pedidos Listo" className="listo-brand-watermark-img" />
@@ -1546,7 +1699,7 @@ export default function SearchPage({ lang = 'es', navigate, initialCategory = 'a
                     </div>
                   )}
                   <span className={`status-badge ${pro.available ? 'avail' : 'busy'}`} style={{ bottom: '16px', fontSize: '12px', padding: '6px 14px' }}>
-                    {pro.available ? T.available : T.busy}
+                    {getProStatusBadgeText(pro.availabilityStatus, lang)}
                   </span>
                 </div>
                 <div className="card-interaction-row" onClick={(e) => e.stopPropagation()}>
@@ -1616,6 +1769,7 @@ export default function SearchPage({ lang = 'es', navigate, initialCategory = 'a
                   </button>
                 </div>
               </div>
+              </div>
             )
           }
 
@@ -1646,7 +1800,9 @@ export default function SearchPage({ lang = 'es', navigate, initialCategory = 'a
           }
 
           return (
-            <div key={pro.id} className={`pro-card ${cardTierClass} ${isTopRated ? 'top-rated' : ''}`} style={{ animationDelay:`${i * 0.06}s` }}>
+            <div key={pro.id} style={{ display: 'contents' }}>
+            {sectionHeaderEl}
+            <div className={`pro-card ${cardTierClass} ${isTopRated ? 'top-rated' : ''}`} style={{ animationDelay:`${i * 0.06}s`, opacity: pro.available ? 1 : 0.88 }}>
               <div className="card-photo" style={{ position: 'relative' }}>
                 <div className="listo-brand-watermark">
                   <img src={logoListo} alt="Pedidos Listo" className="listo-brand-watermark-img" />
@@ -1709,7 +1865,7 @@ export default function SearchPage({ lang = 'es', navigate, initialCategory = 'a
                 <div className="card-photo-overlay-bottom">
                   {badgeMarkup}
                   <span className={`status-badge ${pro.available ? 'avail' : 'busy'}`}>
-                    {pro.available ? T.available : T.busy}
+                    {getProStatusBadgeText(pro.availabilityStatus, lang)}
                   </span>
                 </div>
               </div>
@@ -1740,7 +1896,14 @@ export default function SearchPage({ lang = 'es', navigate, initialCategory = 'a
                   {(subCat?.image || mainCat?.image) ? <img src={subCat?.image || mainCat?.image} style={{ width: '16px', height: '16px', objectFit: 'contain', verticalAlign: 'middle', marginRight: '4px' }} alt="" /> : (subCat?.icon || mainCat?.icon || '🔧')}{' '}
                   {lang === 'es' ? (subCat?.labelEs || mainCat?.labelEs || pro.category) : (subCat?.labelEn || mainCat?.labelEn || pro.category)}
                 </p>
-                <p className="pro-location">📍 {pro.location}</p>
+                <p className="pro-location">
+                  📍 {pro.location}
+                  {inUserCity && (
+                    <span style={{ marginLeft: 6, fontSize: 10, fontWeight: 800, background: '#FFF3EC', color: '#F26000', padding: '1px 6px', borderRadius: 999, border: '1px solid #FDBA74' }}>
+                      {lang === 'es' ? 'Tu ciudad' : 'Your city'}
+                    </span>
+                  )}
+                </p>
                 <div className="pro-meta">
                   <span className="pro-rating">★ {Number(pro.rating || 0).toFixed(1)} <em>({pro.reviews || 0} {T.reviews})</em></span>
                   <span className="pro-exp">⏱ {pro.experience || 'Nuevo'}</span>
@@ -1758,6 +1921,7 @@ export default function SearchPage({ lang = 'es', navigate, initialCategory = 'a
                   </button>
                 </div>
               </div>
+            </div>
             </div>
           )
         })}
