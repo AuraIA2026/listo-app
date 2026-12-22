@@ -1165,36 +1165,47 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
     setDealEtaOrder(null)
   }
 
-  const handleAccept = async (id, eta) => {
-    let proCoords = null
-    if (typeof navigator !== 'undefined' && navigator.geolocation) {
-      proCoords = await new Promise((resolve) => {
-        let done = false
-        const finish = (val) => { if (!done) { done = true; resolve(val) } }
-        const t = setTimeout(() => finish(null), 2500)
-        navigator.geolocation.getCurrentPosition(
-          (pos) => { clearTimeout(t); finish({ lat: pos.coords.latitude, lng: pos.coords.longitude, updatedAt: Date.now() }) },
-          () => { clearTimeout(t); finish(null) },
-          { enableHighAccuracy: true, timeout: 2200, maximumAge: 30000 }
-        )
-      })
-    }
-    await updateDoc(doc(db, 'orders', id), {
+  const handleAccept = (id, eta) => {
+    const orderSnapshot = detailsOrder || orders.find(x => x.id === id) || { id }
+    const finalEta = eta || 15
+    const acceptedOrder = {
+      ...orderSnapshot,
+      id,
       status: 'accepted',
-      estimatedTime: eta || 15,
+      estimatedTime: finalEta,
+    }
+
+    // Cerrar modal y abrir Seguimiento al instante sin esperar 2.5s de GPS
+    setDetailsOrder(null)
+    navigate('tracking', acceptedOrder)
+
+    // Actualizar Firestore, reabrir comunicación y limpiar notificaciones en paralelo
+    updateDoc(doc(db, 'orders', id), {
+      status: 'accepted',
+      estimatedTime: finalEta,
       acceptedAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-      ...(proCoords ? { proCoords } : {}),
     }).catch(() => {})
-    const acceptedRef = detailsOrder || orders.find(x => x.id === id)
-    await reopenCommunicationForOrder({
+
+    reopenCommunicationForOrder({
       orderId: id,
-      clientId: acceptedRef?.clientId || acceptedRef?.otherUid || null,
-      proId: acceptedRef?.proId || auth.currentUser?.uid || null,
+      clientId: orderSnapshot?.clientId || orderSnapshot?.otherUid || null,
+      proId: orderSnapshot?.proId || auth.currentUser?.uid || null,
     })
-    await deleteNotifsByOrderId(id, notifs)
-    setDetailsOrder(null)
-    if (detailsOrder) navigate('tracking', { ...detailsOrder, status: 'accepted', estimatedTime: eta || 15, ...(proCoords ? { proCoords } : {}) })
+
+    deleteNotifsByOrderId(id, notifs).catch(() => {})
+
+    if (typeof navigator !== 'undefined' && navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          updateDoc(doc(db, 'orders', id), {
+            proCoords: { lat: pos.coords.latitude, lng: pos.coords.longitude, updatedAt: Date.now() },
+          }).catch(() => {})
+        },
+        () => {},
+        { enableHighAccuracy: true, timeout: 4000, maximumAge: 30000 }
+      )
+    }
   }
 
   // Rechazar desde el modal de detalles → pasa por la confirmación

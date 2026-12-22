@@ -1935,8 +1935,8 @@ export default function SearchPage({ lang = 'es', navigate, initialCategory = 'a
                   🤝 Precio a convenir
                 </span>
                 <div className="card-actions">
-                  <button className="btn-profile" onClick={() => navigate('proProfile', pro)}>👤 {T.profile}</button>
-                  <button className={btnBookClass} onClick={() => navigate('booking', pro)}>
+                  <button type="button" className="btn-profile" onClick={(e) => { e.stopPropagation(); navigate('proProfile', pro) }}>👤 {T.profile}</button>
+                  <button type="button" className={btnBookClass} onClick={(e) => { e.stopPropagation(); navigate('booking', pro) }}>
                     <span style={{ marginRight: '4px' }}>{btnBookIcon}</span>
                     {T.book}
                   </button>

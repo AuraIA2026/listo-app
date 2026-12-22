@@ -15,10 +15,10 @@ import ProfilePage from './pages/ProfilePage'
 import LoginPage from './pages/LoginPage'
 import RegisterPage from './pages/RegisterPage'
 import ChatPage from './pages/ChatPage'
-const BookingPage = lazy(() => import('./pages/BookingPage'))
-const TrackingPage = lazy(() => import('./pages/TrackingPage'))
-const PaymentPage = lazy(() => import('./pages/PaymentPage'))
-const ProfessionalProfilePage = lazy(() => import('./pages/ProfessionalProfilePage'))
+import BookingPage from './pages/BookingPage'
+import TrackingPage from './pages/TrackingPage'
+import PaymentPage from './pages/PaymentPage'
+import ProfessionalProfilePage from './pages/ProfessionalProfilePage'
 const ClientProfilePage = lazy(() => import('./pages/ClientProfilePage'))
 const AdminPage = lazy(() => import('./pages/AdminPage'))
 const WorkDonePage = lazy(() => import('./pages/WorkDonePage'))
@@ -1004,6 +1004,7 @@ export default function App() {
     if (page === 'profile' && data?.screen) setProfileInitScreen(data.screen)
     else if (page === 'profile') setProfileInitScreen(null)
     setCurrentPage(page)
+    try { window.scrollTo({ top: 0, behavior: 'auto' }) } catch (_) {}
   }
 
   const handleLogout = async () => {
@@ -1203,36 +1204,47 @@ export default function App() {
         <OrderDetailsModal
           order={detailsModalOrder} lang={lang}
           onClose={() => setDetailsModalOrder(null)}
-          onAccept={async (id, eta) => {
+          onAccept={(id, eta) => {
             stopAlertSound()
-            let proCoords = null
-            if (typeof navigator !== 'undefined' && navigator.geolocation) {
-              proCoords = await new Promise((resolve) => {
-                let done = false
-                const finish = (val) => { if (!done) { done = true; resolve(val) } }
-                const t = setTimeout(() => finish(null), 2500)
-                navigator.geolocation.getCurrentPosition(
-                  (pos) => { clearTimeout(t); finish({ lat: pos.coords.latitude, lng: pos.coords.longitude, updatedAt: Date.now() }) },
-                  () => { clearTimeout(t); finish(null) },
-                  { enableHighAccuracy: true, timeout: 2200, maximumAge: 30000 }
-                )
-              })
+            const orderSnapshot = detailsModalOrder
+            const finalEta = eta || 15
+            const acceptedOrder = {
+              ...(orderSnapshot || { id }),
+              id,
+              status: 'accepted',
+              estimatedTime: finalEta,
             }
+
+            // Abrir TrackingPage al instante (sin bloquear 2.5s esperando GPS)
+            setDetailsModalOrder(null)
+            navigate('tracking', acceptedOrder)
+
+            // Actualizar estado en Firestore y reabrir comunicación de inmediato
             updateDoc(doc(db, 'orders', id), {
               status: 'accepted',
               acceptedAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
-              ...(eta ? { estimatedTime: eta } : {}),
-              ...(proCoords ? { proCoords } : {}),
+              estimatedTime: finalEta,
             }).catch(() => {})
+
             reopenCommunicationForOrder({
               orderId: id,
-              clientId: detailsModalOrder?.clientId || null,
-              proId: detailsModalOrder?.proId || auth.currentUser?.uid || null,
+              clientId: orderSnapshot?.clientId || null,
+              proId: orderSnapshot?.proId || auth.currentUser?.uid || null,
             })
-            const acceptedOrder = { ...detailsModalOrder, status: 'accepted', ...(eta ? { estimatedTime: eta } : {}), ...(proCoords ? { proCoords } : {}) }
-            setDetailsModalOrder(null)
-            navigate('tracking', acceptedOrder)
+
+            // Enviar GPS inicial en segundo plano si el dispositivo responde rápido
+            if (typeof navigator !== 'undefined' && navigator.geolocation) {
+              navigator.geolocation.getCurrentPosition(
+                (pos) => {
+                  updateDoc(doc(db, 'orders', id), {
+                    proCoords: { lat: pos.coords.latitude, lng: pos.coords.longitude, updatedAt: Date.now() },
+                  }).catch(() => {})
+                },
+                () => {},
+                { enableHighAccuracy: true, timeout: 4000, maximumAge: 30000 }
+              )
+            }
           }}
           onDecline={(id) => {
             stopAlertSound()
