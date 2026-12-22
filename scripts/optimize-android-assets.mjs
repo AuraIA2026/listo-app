@@ -2,7 +2,7 @@ import fs from 'fs'
 import path from 'path'
 import sharp from 'sharp'
 
-const ANDROID_PUBLIC = path.resolve('android/app/src/main/assets/public')
+const ANDROID_PUBLIC = path.resolve(process.argv[2] || 'android/app/src/main/assets/public')
 
 if (!fs.existsSync(ANDROID_PUBLIC)) {
   console.error('No existe:', ANDROID_PUBLIC)

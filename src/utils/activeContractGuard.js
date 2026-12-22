@@ -298,12 +298,19 @@ export function subscribeActiveContract(uid1, uid2, callback) {
   let ready1 = false
   let ready2 = false
   let chatReady = false
+  let fromCache1 = true
+  let fromCache2 = true
+  let chatFromCache = true
 
   const emit = () => {
     // Esperar a que las consultas iniciales respondan antes de emitir
     if (!ready1 || !ready2 || !chatReady) return
     const merged = new Map([...map1, ...map2])
-    callback(summarizeOrders(Array.from(merged.values()), chatData))
+    const summary = summarizeOrders(Array.from(merged.values()), chatData)
+    callback({
+      ...summary,
+      fromCache: Boolean(fromCache1 && fromCache2 && chatFromCache),
+    })
   }
 
   const q1 = query(collection(db, 'orders'), where('clientId', '==', uid1), where('proId', '==', uid2))
@@ -315,10 +322,12 @@ export function subscribeActiveContract(uid1, uid2, callback) {
       const next = new Map()
       snap.forEach(d => next.set(d.id, { id: d.id, ...d.data() }))
       map1 = next
+      fromCache1 = Boolean(snap.metadata?.fromCache)
       ready1 = true
       emit()
     },
     () => {
+      fromCache1 = false
       ready1 = true
       emit()
     }
@@ -330,10 +339,12 @@ export function subscribeActiveContract(uid1, uid2, callback) {
       const next = new Map()
       snap.forEach(d => next.set(d.id, { id: d.id, ...d.data() }))
       map2 = next
+      fromCache2 = Boolean(snap.metadata?.fromCache)
       ready2 = true
       emit()
     },
     () => {
+      fromCache2 = false
       ready2 = true
       emit()
     }
@@ -343,12 +354,14 @@ export function subscribeActiveContract(uid1, uid2, callback) {
     doc(db, 'chats', chatId),
     (snap) => {
       chatData = snap.exists() ? snap.data() : null
+      chatFromCache = Boolean(snap.metadata?.fromCache)
       chatReady = true
       emit()
     },
     () => {
       // Si el chat aún no existe y Firestore rules rechaza lectura de doc inexistente
       chatData = null
+      chatFromCache = false
       chatReady = true
       emit()
     }
@@ -372,8 +385,11 @@ export function subscribeOrderActive(orderId, callback) {
     (snap) => {
       if (!snap.exists()) return
       const data = { id: snap.id, ...snap.data() }
+      const status = String(data.status || '').toLowerCase().trim()
       callback({
         hasActiveContract: isOrderActiveForCommunication(data),
+        closedByWorkDone: CLOSED_ORDER_STATUSES.includes(status),
+        fromCache: Boolean(snap.metadata?.fromCache),
         activeOrder: data,
         loading: false,
       })

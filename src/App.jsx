@@ -624,29 +624,49 @@ export default function App() {
   }, [authUser, authLoading, userData])
 
   useEffect(() => {
-    if (userData && userData.uid && Capacitor.isNativePlatform()) {
-      // Crear canal de alta importancia para Android
-      PushNotifications.createChannel({
-        id: 'listo_notifications',
-        name: 'Notificaciones Listo',
-        description: 'Canal para notificaciones de servicios y chat',
-        importance: 5, // IMPORTANCE_HIGH (banner flotante y sonido)
-        visibility: 1, // VISIBILITY_PUBLIC
-        sound: 'default',
-        vibration: true
-      }).catch(err => {
-        console.error("Error al crear canal de notificaciones:", err)
-      })
+    const uid = userData?.uid
+    if (uid && Capacitor.isNativePlatform()) {
+      const platform = Capacitor.getPlatform()
 
-      PushNotifications.requestPermissions().then(result => {
-        if (result.receive === 'granted') PushNotifications.register()
-      })
+      // Crear canal de alta importancia solo en Android
+      if (platform === 'android') {
+        PushNotifications.createChannel({
+          id: 'listo_notifications',
+          name: 'Notificaciones Listo',
+          description: 'Canal para notificaciones de servicios y chat',
+          importance: 5, // IMPORTANCE_HIGH (banner flotante y sonido)
+          visibility: 1, // VISIBILITY_PUBLIC
+          sound: 'default',
+          vibration: true
+        }).catch(err => {
+          console.error("Error al crear canal de notificaciones:", err)
+        })
+      }
+
       PushNotifications.removeAllListeners().then(() => {
         PushNotifications.addListener('registration', token => {
-          updateDoc(doc(db, 'users', userData.uid), { fcmToken: token.value }).catch(() => { })
+          if (!token?.value) return
+          if (platform === 'ios') {
+            // En iOS @capacitor/push-notifications entrega el token APNs hexadecimal;
+            // guardarlo en apnsToken sin sobrescribir un fcmToken válido de Android/FCM.
+            updateDoc(doc(db, 'users', uid), {
+              apnsToken: token.value,
+              pushPlatform: 'ios',
+            }).catch(() => { })
+          } else {
+            updateDoc(doc(db, 'users', uid), {
+              fcmToken: token.value,
+              pushPlatform: platform,
+            }).catch(() => { })
+          }
         })
         PushNotifications.addListener('pushNotificationReceived', notification => {
           console.log("Notificación push recibida en primer plano:", notification)
+          const pType = notification?.data?.type || ''
+          if (pType === 'incoming_voice_call' || pType === 'incoming_video_call') {
+            window.dispatchEvent(new CustomEvent('listo-check-incoming-calls', { detail: { callId: notification?.data?.callId || null } }))
+            return
+          }
           playMsgSound()
           const isDelivPush = /pedido|restaurante|comida|delivery|mándame|mandame/i.test(`${notification.title || ''} ${notification.body || ''}`)
           setChatBanner({
@@ -660,12 +680,21 @@ export default function App() {
         })
         PushNotifications.addListener('pushNotificationActionPerformed', notification => {
           console.log("Notificación push pulsada:", notification)
+          const pData = notification?.notification?.data || {}
+          if (pData.type === 'incoming_voice_call' || pData.type === 'incoming_video_call') {
+            window.dispatchEvent(new CustomEvent('listo-check-incoming-calls', { detail: { callId: pData.callId || null } }))
+            return
+          }
           const isDeliv = /pedido|restaurante|comida|delivery|mándame|mandame/i.test(`${notification.notification?.title || ''} ${notification.notification?.body || ''}`)
           setCurrentPage(isDeliv ? 'mandame' : 'orders')
         })
+
+        PushNotifications.requestPermissions().then(result => {
+          if (result.receive === 'granted') PushNotifications.register()
+        }).catch(() => {})
       })
     }
-  }, [userData])
+  }, [userData?.uid])
 
   // ─── LISTENER MENSAJES NUEVOS ─────────────────────────────────────────────
   useEffect(() => {
@@ -1269,7 +1298,7 @@ export default function App() {
       )}
 
 
-      {authUser && <InAppCallManager userData={userData} lang={lang} />}
+      {authUser && <InAppCallManager authUser={authUser} userData={userData} lang={lang} />}
 
     </div>
   )

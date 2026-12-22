@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react'
 import {
   collection, doc, setDoc, updateDoc, addDoc, onSnapshot,
-  query, where, serverTimestamp, getDoc
+  query, where, serverTimestamp, getDoc, getDocs, getDocsFromServer
 } from 'firebase/firestore'
+import { Capacitor } from '@capacitor/core'
+import { App as CapApp } from '@capacitor/app'
 import { auth, db } from '../firebase'
 import { checkActiveContract, subscribeActiveContract, subscribeOrderActive } from '../utils/activeContractGuard'
 import {
@@ -54,19 +56,34 @@ function formatCallTimer(sec) {
   return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`
 }
 
+// Contexto de audio compartido y desbloqueado en el primer toque (indispensable en iOS WKWebView)
+let sharedAudioCtx = null
+function getUnlockedAudioContext() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext
+    if (!AudioCtx) return null
+    if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+      sharedAudioCtx = new AudioCtx()
+    }
+    if (sharedAudioCtx.state === 'suspended') {
+      sharedAudioCtx.resume().catch(() => {})
+    }
+    return sharedAudioCtx
+  } catch (_) {
+    return null
+  }
+}
+
 // Generador ligero de tono de llamada (Web Audio API) sin depender de archivos externos
 function createRingtonePlayer() {
-  let ctx = null
   let timer = null
   let stopped = false
 
   const playBurst = () => {
     if (stopped) return
     try {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext
-      if (!AudioCtx) return
-      if (!ctx) ctx = new AudioCtx()
-      if (ctx.state === 'suspended') ctx.resume().catch(() => {})
+      const ctx = getUnlockedAudioContext()
+      if (!ctx) return
 
       const now = ctx.currentTime
       const osc1 = ctx.createOscillator()
@@ -79,8 +96,8 @@ function createRingtonePlayer() {
       osc2.frequency.setValueAtTime(480, now)
 
       gain.gain.setValueAtTime(0.001, now)
-      gain.gain.exponentialRampToValueAtTime(0.12, now + 0.06)
-      gain.gain.setValueAtTime(0.12, now + 0.85)
+      gain.gain.exponentialRampToValueAtTime(0.14, now + 0.06)
+      gain.gain.setValueAtTime(0.14, now + 0.85)
       gain.gain.exponentialRampToValueAtTime(0.001, now + 1.0)
 
       osc1.connect(gain)
@@ -106,16 +123,13 @@ function createRingtonePlayer() {
       stopped = true
       if (timer) { clearInterval(timer); timer = null }
       try { if (navigator.vibrate) navigator.vibrate(0) } catch (_) {}
-      if (ctx) {
-        try { ctx.close() } catch (_) {}
-        ctx = null
-      }
     },
   }
 }
 
-export default function InAppCallManager({ userData, lang = 'es' }) {
-  const me = auth.currentUser
+export default function InAppCallManager({ authUser = null, userData, lang = 'es' }) {
+  const me = authUser || auth.currentUser
+  const myUid = me?.uid || userData?.uid || null
   const [callState, setCallState] = useState(null)
   // callState shape:
   // {
@@ -149,6 +163,24 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
   const elapsedRef = useRef(0)
   const handledIncomingIdsRef = useRef(new Set())
   const cleanupCallRef = useRef(null)
+  const watchContractRef = useRef(null)
+  const langRef = useRef(lang)
+  langRef.current = lang
+
+  // Desbloquear Web Audio API en el primer toque del usuario (para que el timbre suene en iPhone/iOS)
+  useEffect(() => {
+    const unlock = () => {
+      getUnlockedAudioContext()
+    }
+    window.addEventListener('touchstart', unlock, { passive: true, once: true })
+    window.addEventListener('pointerdown', unlock, { passive: true, once: true })
+    window.addEventListener('click', unlock, { passive: true, once: true })
+    return () => {
+      window.removeEventListener('touchstart', unlock)
+      window.removeEventListener('pointerdown', unlock)
+      window.removeEventListener('click', unlock)
+    }
+  }, [])
 
   const showToast = useCallback((msg) => {
     setToast(msg)
@@ -164,14 +196,22 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
 
   const attachMediaElements = useCallback(() => {
     if (localVideoRef.current && localStreamRef.current) {
-      localVideoRef.current.srcObject = localStreamRef.current
+      if (localVideoRef.current.srcObject !== localStreamRef.current) {
+        localVideoRef.current.srcObject = localStreamRef.current
+      }
+      localVideoRef.current.play?.().catch(() => {})
     }
     if (remoteVideoRef.current && remoteStreamRef.current) {
-      remoteVideoRef.current.srcObject = remoteStreamRef.current
+      if (remoteVideoRef.current.srcObject !== remoteStreamRef.current) {
+        remoteVideoRef.current.srcObject = remoteStreamRef.current
+      }
+      remoteVideoRef.current.play?.().catch(() => {})
     }
     if (remoteAudioRef.current && remoteStreamRef.current) {
-      remoteAudioRef.current.srcObject = remoteStreamRef.current
-      remoteAudioRef.current.play().catch(() => {})
+      if (remoteAudioRef.current.srcObject !== remoteStreamRef.current) {
+        remoteAudioRef.current.srcObject = remoteStreamRef.current
+      }
+      remoteAudioRef.current.play?.().catch(() => {})
     }
   }, [])
 
@@ -285,11 +325,14 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
   // En cuanto el profesional presione "¡Listo Patrón!" (status = 'done' o chat cerrado),
   // la llamada o videollamada se corta automáticamente en ambos dispositivos.
   const watchContractDuringCall = useCallback((remoteUid, orderId = null, bypass = false) => {
-    if (bypass || !me?.uid || !remoteUid) return
+    if (bypass || !myUid || !remoteUid) return
     if (unsubContractRef.current) { unsubContractRef.current(); unsubContractRef.current = null }
 
     const handleStatus = (res) => {
       if (res.loading) return
+      // En iOS con caché vacía inicial, no colgar una llamada por snapshot local sin confirmar del servidor
+      // salvo que ya conste explícitamente que el trabajo fue finalizado (closedByWorkDone).
+      if (res.fromCache && !res.closedByWorkDone) return
       if (!res.hasActiveContract && activeCallRef.current) {
         endActiveCall(
           'work_done',
@@ -304,12 +347,13 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
     if (orderId) {
       unsubs.push(subscribeOrderActive(orderId, handleStatus))
     }
-    unsubs.push(subscribeActiveContract(me.uid, remoteUid, handleStatus))
+    unsubs.push(subscribeActiveContract(myUid, remoteUid, handleStatus))
 
     unsubContractRef.current = () => {
       unsubs.forEach(fn => { try { fn() } catch (_) {} })
     }
-  }, [me?.uid, endActiveCall, lang])
+  }, [myUid, endActiveCall, lang])
+  watchContractRef.current = watchContractDuringCall
 
   const drainPendingIce = async (pc) => {
     const list = [...pendingIceRef.current]
@@ -565,6 +609,10 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
     const info = activeCallRef.current
     if (!info || info.role !== 'callee') return
     stopRingtone()
+    // Desbloquear reproducción de audio/video dentro del gesto táctil en iOS WKWebView
+    getUnlockedAudioContext()
+    remoteAudioRef.current?.play?.().catch(() => {})
+    remoteVideoRef.current?.play?.().catch(() => {})
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       endActiveCall('rejected', lang === 'es' ? 'Tu dispositivo no soporta llamadas en la app.' : 'Not supported.')
@@ -727,74 +775,150 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
   }, [initiateOutgoingCall])
 
   // ── LISTENER GLOBAL DE LLAMADAS ENTRANTES EN FIRESTORE ───────────────────
+  // Montado de forma estable por myUid (sin reiniciarse al cambiar userData)
+  // y con recuperación automática al volver de segundo plano en iOS/Android.
   useEffect(() => {
-    if (!me?.uid) return
+    if (!myUid) return
+
+    const processIncomingCallDoc = (callId, d, { isInitialOrPoll = false } = {}) => {
+      if (!callId || !d || d.status !== 'ringing') return
+      if (handledIncomingIdsRef.current.has(callId)) return
+
+      // Para llamadas que llegan EN VIVO después de la carga inicial (!isInitialOrPoll),
+      // NUNCA descartarlas por diferencia de reloj entre Android y iPhone.
+      // Solo filtrar llamadas viejas abandonadas en carga inicial o sondeo al reabrir la app.
+      if (isInitialOrPoll) {
+        const serverMs = typeof d.createdAt?.toMillis === 'function'
+          ? d.createdAt.toMillis()
+          : (d.createdAt?.seconds ? d.createdAt.seconds * 1000 : null)
+        const refMs = serverMs || d.createdAtMs || null
+        if (refMs) {
+          const ageMs = Date.now() - refMs
+          // Ignorar solo si es claramente vieja (> 2 minutos) y no un reloj desfasado en negativo
+          if (ageMs > 120000) return
+        }
+      }
+
+      handledIncomingIdsRef.current.add(callId)
+      if (activeCallRef.current) {
+        // Ocupado
+        updateDoc(doc(db, 'calls', callId), { status: 'rejected', endReason: 'busy' }).catch(() => {})
+        return
+      }
+
+      const isAdminCall = Boolean(d.isAdminCall)
+      const incomingInfo = {
+        callId,
+        role: 'callee',
+        callType: d.type === 'video' ? 'video' : 'audio',
+        status: 'ringing',
+        remoteUid: d.callerId,
+        remoteName: d.callerName || 'Usuario',
+        remotePhoto: d.callerPhoto || null,
+        orderId: d.orderId || null,
+        bypassContractCheck: isAdminCall,
+      }
+      activeCallRef.current = incomingInfo
+      setCallState(incomingInfo)
+
+      // Tono de llamada entrante
+      ringtoneRef.current = createRingtonePlayer()
+      ringtoneRef.current.start()
+
+      // Vigilar que el contrato siga activo (usando orderId exacto si viene en la llamada)
+      watchContractRef.current?.(d.callerId, d.orderId || null, isAdminCall)
+
+      // Escuchar si el llamante cancela antes de contestar
+      if (unsubCallDocRef.current) {
+        try { unsubCallDocRef.current() } catch (_) {}
+      }
+      unsubCallDocRef.current = onSnapshot(doc(db, 'calls', callId), (cSnap) => {
+        const cd = cSnap.data()
+        if (!cd || !activeCallRef.current || activeCallRef.current.callId !== callId) return
+        if (['ended', 'missed', 'rejected'].includes(cd.status)) {
+          const curLang = langRef.current
+          const msg = cd.endReason === 'work_done'
+            ? (curLang === 'es' ? '🔒 Trabajo finalizado: llamada cerrada.' : '🔒 Job done: call closed.')
+            : cd.status === 'missed'
+              ? (curLang === 'es' ? 'Llamada perdida.' : 'Missed call.')
+              : (curLang === 'es' ? 'Llamada finalizada.' : 'Call ended.')
+          cleanupCallRef.current?.(msg)
+        }
+      })
+    }
+
     const q = query(
       collection(db, 'calls'),
-      where('calleeId', '==', me.uid),
+      where('calleeId', '==', myUid),
       where('status', '==', 'ringing')
     )
+
+    let isInitialSnap = true
     const unsub = onSnapshot(q, (snap) => {
+      const fromInit = isInitialSnap
+      // Solo marcar inicial completado cuando llegue el primer snapshot real del servidor (o el primero si no viene de caché)
+      if (!snap.metadata?.fromCache) {
+        isInitialSnap = false
+      }
       snap.docChanges().forEach((change) => {
-        if (change.type !== 'added') return
-        const callId = change.doc.id
-        if (handledIncomingIdsRef.current.has(callId)) return
-        const d = change.doc.data()
-        // Ignorar llamadas viejas (> 90 segundos)
-        const ageMs = Date.now() - (d.createdAtMs || (d.createdAt?.seconds ? d.createdAt.seconds * 1000 : Date.now()))
-        if (ageMs > 90000) return
-
-        handledIncomingIdsRef.current.add(callId)
-        if (activeCallRef.current) {
-          // Ocupado
-          updateDoc(doc(db, 'calls', callId), { status: 'rejected', endReason: 'busy' }).catch(() => {})
-          return
-        }
-
-        const isAdminCall = Boolean(d.isAdminCall)
-        const incomingInfo = {
-          callId,
-          role: 'callee',
-          callType: d.type === 'video' ? 'video' : 'audio',
-          status: 'ringing',
-          remoteUid: d.callerId,
-          remoteName: d.callerName || 'Usuario',
-          remotePhoto: d.callerPhoto || null,
-          orderId: d.orderId || null,
-          bypassContractCheck: isAdminCall,
-        }
-        activeCallRef.current = incomingInfo
-        setCallState(incomingInfo)
-
-        // Tono de llamada entrante
-        ringtoneRef.current = createRingtonePlayer()
-        ringtoneRef.current.start()
-
-        // Vigilar que el contrato siga activo (usando orderId exacto si viene en la llamada)
-        watchContractDuringCall(d.callerId, d.orderId || null, isAdminCall)
-
-        // Escuchar si el llamante cancela antes de contestar
-        unsubCallDocRef.current = onSnapshot(doc(db, 'calls', callId), (cSnap) => {
-          const cd = cSnap.data()
-          if (!cd || !activeCallRef.current || activeCallRef.current.callId !== callId) return
-          if (['ended', 'missed', 'rejected'].includes(cd.status)) {
-            const msg = cd.endReason === 'work_done'
-              ? (lang === 'es' ? '🔒 Trabajo finalizado: llamada cerrada.' : '🔒 Job done: call closed.')
-              : cd.status === 'missed'
-                ? (lang === 'es' ? 'Llamada perdida.' : 'Missed call.')
-                : (lang === 'es' ? 'Llamada finalizada.' : 'Call ended.')
-            cleanupCall(msg)
-          }
-        })
+        if (change.type !== 'added' && change.type !== 'modified') return
+        processIncomingCallDoc(change.doc.id, change.doc.data(), { isInitialOrPoll: fromInit })
       })
     }, (err) => {
       console.warn('Listener de llamadas:', err?.message || err)
     })
 
+    // Consulta directa al servidor para recuperar llamadas al volver de segundo plano en iOS
+    // o cuando el usuario toca una notificación push de llamada entrante.
+    const checkPendingCallsFromServer = async (preferredCallId = null) => {
+      if (activeCallRef.current) return
+      try {
+        if (preferredCallId) {
+          const cSnap = await getDoc(doc(db, 'calls', preferredCallId))
+          if (cSnap.exists()) {
+            processIncomingCallDoc(cSnap.id, cSnap.data(), { isInitialOrPoll: false })
+            return
+          }
+        }
+        const snap = await getDocsFromServer(q).catch(() => getDocs(q))
+        snap.forEach((docSnap) => {
+          processIncomingCallDoc(docSnap.id, docSnap.data(), { isInitialOrPoll: true })
+        })
+      } catch (_) {}
+    }
+
+    // Revisar al iniciar (evita perder una llamada si la app se acaba de abrir en iOS)
+    checkPendingCallsFromServer()
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') checkPendingCallsFromServer()
+    }
+    const onFocus = () => checkPendingCallsFromServer()
+    const onCheckEvent = (ev) => checkPendingCallsFromServer(ev?.detail?.callId || null)
+
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('focus', onFocus)
+    window.addEventListener('listo-check-incoming-calls', onCheckEvent)
+
+    let capAppListener = null
+    if (Capacitor.isNativePlatform()) {
+      CapApp.addListener('appStateChange', ({ isActive }) => {
+        if (isActive) checkPendingCallsFromServer()
+      }).then((handle) => {
+        capAppListener = handle
+      }).catch(() => {})
+    }
+
     return () => {
       unsub()
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('focus', onFocus)
+      window.removeEventListener('listo-check-incoming-calls', onCheckEvent)
+      if (capAppListener) {
+        try { capAppListener.remove() } catch (_) {}
+      }
     }
-  }, [me?.uid, watchContractDuringCall, cleanupCall, lang])
+  }, [myUid])
 
   // Limpieza solo al desmontar realmente el componente
   cleanupCallRef.current = cleanupCall
@@ -861,7 +985,7 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
           `}</style>
 
           {/* Audio remoto siempre montado para asegurar reproducción de voz */}
-          <audio ref={remoteAudioRef} autoPlay playsInline style={{ display: 'none' }} />
+          <audio ref={remoteAudioRef} autoPlay playsInline webkit-playsinline="true" style={{ display: 'none' }} />
 
           {/* Video remoto con encuadre natural sin zoom (contain por defecto, con opción de ajustar) */}
           {isVideo && (
@@ -869,6 +993,7 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
               ref={remoteVideoRef}
               autoPlay
               playsInline
+              webkit-playsinline="true"
               style={{
                 position: 'absolute',
                 inset: 0,
@@ -889,6 +1014,7 @@ export default function InAppCallManager({ userData, lang = 'es' }) {
               ref={localVideoRef}
               autoPlay
               playsInline
+              webkit-playsinline="true"
               muted
               style={{
                 position: 'absolute',

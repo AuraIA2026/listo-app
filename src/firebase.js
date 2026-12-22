@@ -1,6 +1,12 @@
 import { initializeApp } from "firebase/app";
 import { getAuth, initializeAuth, browserLocalPersistence } from "firebase/auth";
-import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager } from "firebase/firestore";
+import {
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  persistentSingleTabManager,
+} from "firebase/firestore";
 import { getStorage } from "firebase/storage";
 import { Capacitor } from "@capacitor/core";
 
@@ -22,14 +28,33 @@ export const auth = Capacitor.isNativePlatform()
   ? initializeAuth(app, { persistence: browserLocalPersistence })
   : getAuth(app);
 
-// Initialize Firestore Database con caché local persistente (carga instantánea de chats, mensajes y pedidos)
+// Initialize Firestore Database:
+// - En iOS Capacitor (WKWebView) usar persistentSingleTabManager + experimentalForceLongPolling
+//   para evitar bloqueos de WebChannel/IndexedDB que impiden recibir llamadas y chats en tiempo real.
+// - En Android nativo usar persistentSingleTabManager + auto-detect long polling.
+// - En Web usar persistentMultipleTabManager.
+const isNative = Capacitor.isNativePlatform();
+const isIOSNative = isNative && Capacitor.getPlatform() === "ios";
+
 let dbInstance;
 try {
-  dbInstance = initializeFirestore(app, {
-    localCache: persistentLocalCache({
-      tabManager: persistentMultipleTabManager(),
-    }),
-  });
+  const firestoreSettings = isNative
+    ? {
+        localCache: persistentLocalCache({
+          tabManager: persistentSingleTabManager({ forceOwnership: true }),
+        }),
+        ...(isIOSNative
+          ? { experimentalForceLongPolling: true }
+          : { experimentalAutoDetectLongPolling: true }),
+      }
+    : {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+        experimentalAutoDetectLongPolling: true,
+      };
+
+  dbInstance = initializeFirestore(app, firestoreSettings);
 } catch (_) {
   dbInstance = getFirestore(app);
 }
