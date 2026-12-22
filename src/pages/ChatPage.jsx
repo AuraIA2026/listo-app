@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import {
-  collection, query, where, orderBy, onSnapshot,
+  collection, query, where, orderBy, limitToLast, onSnapshot,
   addDoc, serverTimestamp, doc, setDoc, getDoc,
   updateDoc, deleteDoc, arrayUnion
 } from 'firebase/firestore'
@@ -29,6 +29,19 @@ const getChatId = (uid1, uid2) =>
 
 const SUPPORT_EMAIL = 'listopatron.app@gmail.com'
 const ADMIN_EMAILS = [SUPPORT_EMAIL, 'artemediosrd@gmail.com']
+
+// ── Caché en memoria para apertura instantánea (0ms) de conversaciones, perfiles y mensajes ──
+const userProfileMemCache = new Map()
+const chatListMemCache = new Map() // uid -> list
+const messagesMemCache = new Map() // chatId -> msgs[]
+
+const getTsMs = (ts) => {
+  if (!ts) return 0
+  if (typeof ts.toMillis === 'function') return ts.toMillis()
+  if (ts.seconds) return ts.seconds * 1000
+  const n = new Date(ts).getTime()
+  return isNaN(n) ? 0 : n
+}
 
 // ── Avatar con iniciales ──────────────────────────────────────────────────────
 function Avatar({ name = '?', photoURL = null, color = '#F26000', size = 44, online = false, isOfficial = false }) {
@@ -117,7 +130,8 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
     other?.isOfficial === true
   )
 
-  const [chats, setChats] = useState([])
+  const cachedInitialChats = me?.uid ? (chatListMemCache.get(me.uid) || []) : []
+  const [chats, setChats] = useState(cachedInitialChats)
   const [searchTerm, setSearchTerm] = useState('')
   const [activeChatId, setActiveChatId] = useState(null)
   const [otherUser, setOtherUser] = useState(null)
@@ -128,8 +142,8 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
   const [guardWarning, setGuardWarning] = useState(null)
   const [isRecordingAudio, setIsRecordingAudio] = useState(false)
 
-  const [loadingChats, setLoadingChats] = useState(true)
-  const [loadingMessages, setLoadingMessages] = useState(true)
+  const [loadingChats, setLoadingChats] = useState(cachedInitialChats.length === 0)
+  const [loadingMessages, setLoadingMessages] = useState(false)
 
   const [showQuick, setShowQuick] = useState(false)
   const [showReport, setShowReport] = useState(false)
@@ -198,56 +212,115 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
     return () => { u1(); u2() }
   }, [me?.uid])
 
-  // ── Cargar lista de conversaciones del usuario actual ─────────────────────
+  // ── Cargar lista de conversaciones al instante (sin índice compuesto lento ni waterfall de getDoc) ──
   useEffect(() => {
-    if (!me) return
+    if (!me?.uid) {
+      setLoadingChats(false)
+      return
+    }
+    let cancelled = false
+
+    const normalizeOfficial = (other, otherId, isAdminChat) => {
+      if (!other) return { uid: otherId, name: 'Usuario', specialty: '' }
+      const copy = { uid: otherId, ...other }
+      if (
+        (typeof copy.email === 'string' && ADMIN_EMAILS.includes(copy.email.toLowerCase().trim())) ||
+        copy.role === 'admin' ||
+        copy.isAdmin === true ||
+        copy.isOfficial === true ||
+        (isAdminChat === true && isOtherAdminOrSupport(copy, otherId))
+      ) {
+        copy.isOfficial = true
+        copy.name = 'Listo Patrón Oficial ✅'
+        copy.specialty = 'Centro de Ayuda y Administración'
+      }
+      return copy
+    }
+
+    // Consulta simple por 'members' (sin orderBy compuesto → nunca falla ni oculta chats)
     const q = query(
       collection(db, 'chats'),
-      where('members', 'array-contains', me.uid),
-      orderBy('updatedAt', 'desc')
+      where('members', 'array-contains', me.uid)
     )
-    const unsub = onSnapshot(q, async (snap) => {
+
+    const unsub = onSnapshot(q, (snap) => {
+      if (cancelled) return
+      const missingUserIds = new Set()
       const list = []
+
       for (const docSnap of snap.docs) {
         const d = docSnap.data()
-        const otherId = d.members.find(id => id !== me.uid)
+        const members = Array.isArray(d.members) ? d.members : []
+        const otherId = members.find(id => id !== me.uid)
         if (!otherId) continue
 
-        let other = d.otherUserCache?.[otherId] ? { ...d.otherUserCache[otherId] } : null
+        let other = d.otherUserCache?.[otherId] || userProfileMemCache.get(otherId) || null
         if (!other) {
-          try {
-            const uSnap = await getDoc(doc(db, 'users', otherId))
-            if (uSnap.exists()) other = { uid: otherId, ...uSnap.data() }
-          } catch (_) {}
-        }
-
-        // PROTECCIÓN DE MODO OFICIAL SOPORTE / ADMINISTRACIÓN
-        if (other && (
-          (typeof other.email === 'string' && ADMIN_EMAILS.includes(other.email.toLowerCase().trim())) ||
-          other.role === 'admin' ||
-          other.isAdmin === true ||
-          other.isOfficial === true ||
-          (d.isAdminChat === true && isOtherAdminOrSupport(other, otherId))
-        )) {
-          other.isOfficial = true
-          other.name = 'Listo Patrón Oficial ✅'
-          other.specialty = 'Centro de Ayuda y Administración'
+          missingUserIds.add(otherId)
+          other = { uid: otherId, name: 'Usuario', specialty: '' }
+        } else {
+          userProfileMemCache.set(otherId, other)
         }
 
         list.push({
           chatId: docSnap.id,
-          other,
+          otherId,
+          other: normalizeOfficial(other, otherId, d.isAdminChat === true),
+          isAdminChat: d.isAdminChat === true,
           lastMsg: d.lastMsg || '',
-          updatedAt: d.updatedAt || null,
+          updatedAt: d.updatedAt || d.createdAt || null,
           unread: d.unreadCount?.[me.uid] || 0,
           blocked: d.blocked || false,
         })
       }
+
+      // Ordenar en memoria por fecha más reciente (instantáneo)
+      list.sort((a, b) => getTsMs(b.updatedAt) - getTsMs(a.updatedAt))
+
+      // Mostrar la lista INMEDIATAMENTE sin bloquear por perfiles faltantes
+      chatListMemCache.set(me.uid, list)
       setChats(list)
       setLoadingChats(false)
-    }, () => setLoadingChats(false))
-    return () => unsub()
-  }, []) // eslint-disable-line
+
+      // Hidratar en paralelo (background) solo los perfiles que no estaban en caché
+      if (missingUserIds.size > 0) {
+        Promise.all(
+          Array.from(missingUserIds).map(async (uid) => {
+            try {
+              const uSnap = await getDoc(doc(db, 'users', uid))
+              if (uSnap.exists()) {
+                const profile = { uid, ...uSnap.data() }
+                userProfileMemCache.set(uid, profile)
+                return [uid, profile]
+              }
+            } catch (_) {}
+            return null
+          })
+        ).then((results) => {
+          if (cancelled) return
+          const fetchedMap = new Map(results.filter(Boolean))
+          if (fetchedMap.size === 0) return
+          setChats((prev) => {
+            const updated = prev.map((c) => {
+              const prof = fetchedMap.get(c.otherId)
+              if (!prof) return c
+              return { ...c, other: normalizeOfficial(prof, c.otherId, c.isAdminChat) }
+            })
+            chatListMemCache.set(me.uid, updated)
+            return updated
+          })
+        })
+      }
+    }, (err) => {
+      console.error('Error cargando lista de chats:', err)
+      setLoadingChats(false)
+    })
+
+    return () => {
+      cancelled = true
+      unsub()
+    }
+  }, [me?.uid]) // eslint-disable-line
 
   // ── Suscripción en vivo al contrato activo de la conversación abierta ─────
   const activeTargetIsOfficial = Boolean(otherUser && isOtherAdminOrSupport(otherUser, otherUser.uid))
@@ -277,29 +350,40 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
 
   const canCommunicate = !chatBlocked && (bypassContractLock || Boolean(contractState.hasActiveContract))
 
-  // ── Escuchar mensajes del chat activo ─────────────────────────────────────
+  // ── Escuchar mensajes del chat activo (con caché instantánea y últimos 100 mensajes) ──
   useEffect(() => {
     if (!activeChatId) {
-      setLoadingMessages(true)
+      setLoadingMessages(false)
       return
     }
+    const cachedMsgs = messagesMemCache.get(activeChatId)
+    if (cachedMsgs) {
+      setMessages(cachedMsgs)
+      setLoadingMessages(false)
+      setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'auto' }), 30)
+    } else {
+      setLoadingMessages(true)
+    }
+
     const q = query(
       collection(db, 'chats', activeChatId, 'messages'),
-      orderBy('createdAt', 'asc')
+      orderBy('createdAt', 'asc'),
+      limitToLast(100)
     )
     const unsub = onSnapshot(q, (snap) => {
       const msgs = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+      messagesMemCache.set(activeChatId, msgs)
       setMessages(msgs)
       setLoadingMessages(false)
 
-      setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 100)
+      setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 60)
 
       if (me) {
         updateDoc(doc(db, 'chats', activeChatId), {
           [`unreadCount.${me.uid}`]: 0
         }).catch(() => {})
       }
-    })
+    }, () => setLoadingMessages(false))
     return () => unsub()
   }, [activeChatId]) // eslint-disable-line
 
@@ -345,7 +429,18 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
 
     const chatId = getChatId(me.uid, otherId)
     const chatRef = doc(db, 'chats', chatId)
-    const snap = await getDoc(chatRef)
+
+    let mappedOther = { uid: otherId, ...otherData }
+    if (targetIsOfficial) {
+      mappedOther.isOfficial = true
+      mappedOther.name = 'Listo Patrón Oficial ✅'
+      mappedOther.specialty = 'Centro de Ayuda y Administración'
+    }
+
+    // Abrir la UI inmediatamente sin esperar escrituras de caché
+    setOtherUser(mappedOther)
+    setActiveChatId(chatId)
+    setGuardWarning(null)
 
     const myName = isMeAdmin ? 'Listo Patrón Oficial ✅' : (userData?.name || me.displayName || 'Usuario')
     const mySpecialty = isMeAdmin ? 'Administración Oficial' : (userData?.specialty || userData?.service || (userRole === 'pro' ? 'Profesional' : 'Cliente'))
@@ -355,7 +450,6 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
     const otherSpecialty = targetIsOfficial ? 'Centro de Ayuda y Administración' : (otherData?.category || otherData?.service || otherData?.specialty || (otherData?.role === 'professional' ? 'Profesional' : 'Cliente'))
     const otherPhoto = otherData?.profilePic || otherData?.photoURL || null
 
-    // NOTA DE SEGURIDAD: No guardamos números de teléfono en otherUserCache para evitar trato fuera de la app
     const initialCache = {
       [me.uid]: {
         uid: me.uid,
@@ -375,36 +469,27 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
       }
     }
 
-    if (!snap.exists()) {
-      await setDoc(chatRef, {
-        members: [me.uid, otherId],
-        lastMsg: '',
-        updatedAt: serverTimestamp(),
-        unreadCount: { [me.uid]: 0, [otherId]: 0 },
-        typing: { [me.uid]: false, [otherId]: false },
-        otherUserCache: initialCache,
-        isAdminChat: isMeAdmin,
-        createdAt: serverTimestamp(),
-      })
-    } else {
-      await updateDoc(chatRef, {
-        [`otherUserCache.${me.uid}`]: initialCache[me.uid],
-        [`otherUserCache.${otherId}`]: initialCache[otherId],
-        ...(isMeAdmin ? { isAdminChat: true } : {})
-      }).catch(() => {})
-    }
-
-    let mappedOther = { uid: otherId, ...otherData }
-    if (targetIsOfficial) {
-      mappedOther.isOfficial = true
-      mappedOther.name = 'Listo Patrón Oficial ✅'
-      mappedOther.specialty = 'Centro de Ayuda y Administración'
-    }
-
-    setOtherUser(mappedOther)
-    setActiveChatId(chatId)
-    setLoadingMessages(true)
-    setGuardWarning(null)
+    // Sincronizar documento del chat en segundo plano
+    getDoc(chatRef).then((snap) => {
+      if (!snap.exists()) {
+        setDoc(chatRef, {
+          members: [me.uid, otherId],
+          lastMsg: '',
+          updatedAt: serverTimestamp(),
+          unreadCount: { [me.uid]: 0, [otherId]: 0 },
+          typing: { [me.uid]: false, [otherId]: false },
+          otherUserCache: initialCache,
+          isAdminChat: isMeAdmin,
+          createdAt: serverTimestamp(),
+        }).catch(() => {})
+      } else {
+        updateDoc(chatRef, {
+          [`otherUserCache.${me.uid}`]: initialCache[me.uid],
+          [`otherUserCache.${otherId}`]: initialCache[otherId],
+          ...(isMeAdmin ? { isAdminChat: true } : {})
+        }).catch(() => {})
+      }
+    }).catch(() => {})
   }
 
   // ── Abrir chat directo desde otro componente (professional prop) ──────────
@@ -724,7 +809,6 @@ export default function ChatPage({ lang = 'es', navigate, professional, userData
                 onClick={() => {
                   setOtherUser(convo.other)
                   setActiveChatId(convo.chatId)
-                  setLoadingMessages(true)
                   setGuardWarning(null)
                 }}
               >

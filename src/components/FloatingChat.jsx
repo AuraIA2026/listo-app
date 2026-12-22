@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react'
 import {
   collection, query, onSnapshot, doc, updateDoc, deleteDoc,
-  addDoc, serverTimestamp, orderBy, getDoc, setDoc
+  addDoc, serverTimestamp, orderBy, limitToLast, getDoc, setDoc
 } from 'firebase/firestore'
 import { auth, db } from '../firebase'
 import ReportModal from './ReportModal'
@@ -24,6 +24,7 @@ const playChatMsgSound = () => {
 }
 
 const getChatId = (uid1, uid2) => (uid1 < uid2 ? `${uid1}_${uid2}` : `${uid2}_${uid1}`)
+const floatingMsgsCache = new Map()
 
 export default function FloatingChat({
   otherUid,
@@ -39,7 +40,7 @@ export default function FloatingChat({
   const chatId = me && otherUid ? getChatId(me.uid, otherUid) : null
   const initials = (otherName || '?').substring(0, 2).toUpperCase()
 
-  const [messages, setMessages] = useState([])
+  const [messages, setMessages] = useState(() => (chatId ? (floatingMsgsCache.get(chatId) || []) : []))
   const [inputText, setInputText] = useState('')
   const [isTyping, setIsTyping] = useState(false)
   const [showReport, setShowReport] = useState(false)
@@ -69,9 +70,21 @@ export default function FloatingChat({
   const canCommunicate = Boolean(contractState.hasActiveContract)
   const activeOrderId = contractState.activeOrder?.id || orderId
 
-  // Crear chat solo si existe contrato activo
+  // Crear chat solo si existe contrato activo (guardando otherUserCache para carga instantánea en Mensajes)
   useEffect(() => {
     if (!chatId || !me || !otherUid || !canCommunicate) return
+    const cacheObj = {
+      [me.uid]: {
+        uid: me.uid,
+        name: me.displayName || 'Usuario',
+        photoURL: me.photoURL || null,
+      },
+      [otherUid]: {
+        uid: otherUid,
+        name: otherName || 'Usuario',
+        photoURL: otherPhoto || null,
+      },
+    }
     getDoc(doc(db, 'chats', chatId))
       .then((snap) => {
         if (!snap.exists()) {
@@ -81,17 +94,22 @@ export default function FloatingChat({
             updatedAt: serverTimestamp(),
             unreadCount: { [me.uid]: 0, [otherUid]: 0 },
             typing: { [me.uid]: false, [otherUid]: false },
+            otherUserCache: cacheObj,
             createdAt: serverTimestamp(),
+          }).catch(() => {})
+        } else if (!snap.data()?.otherUserCache?.[otherUid]) {
+          updateDoc(doc(db, 'chats', chatId), {
+            [`otherUserCache.${otherUid}`]: cacheObj[otherUid],
           }).catch(() => {})
         }
       })
       .catch(() => {})
   }, [chatId, canCommunicate]) // eslint-disable-line
 
-  // Escuchar mensajes
+  // Escuchar mensajes (últimos 80 para velocidad instantánea)
   useEffect(() => {
     if (!chatId) return
-    const q = query(collection(db, 'chats', chatId, 'messages'), orderBy('createdAt', 'asc'))
+    const q = query(collection(db, 'chats', chatId, 'messages'), orderBy('createdAt', 'asc'), limitToLast(80))
     const unsub = onSnapshot(q, (snap) => {
       const msgs = snap.docs.map(d => ({ id: d.id, ...d.data() }))
 
@@ -109,8 +127,9 @@ export default function FloatingChat({
         })
       }
 
+      floatingMsgsCache.set(chatId, msgs)
       setMessages(msgs)
-      setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 60)
+      setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 40)
       updateDoc(doc(db, 'chats', chatId), { [`unreadCount.${me?.uid}`]: 0 }).catch(() => {})
     })
     return () => unsub()

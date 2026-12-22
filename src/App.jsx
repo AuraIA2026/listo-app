@@ -14,8 +14,8 @@ import OrdersPage from './pages/OrdersPage'
 import ProfilePage from './pages/ProfilePage'
 import LoginPage from './pages/LoginPage'
 import RegisterPage from './pages/RegisterPage'
+import ChatPage from './pages/ChatPage'
 const BookingPage = lazy(() => import('./pages/BookingPage'))
-const ChatPage = lazy(() => import('./pages/ChatPage'))
 const TrackingPage = lazy(() => import('./pages/TrackingPage'))
 const PaymentPage = lazy(() => import('./pages/PaymentPage'))
 const ProfessionalProfilePage = lazy(() => import('./pages/ProfessionalProfilePage'))

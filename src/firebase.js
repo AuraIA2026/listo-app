@@ -1,6 +1,6 @@
 import { initializeApp } from "firebase/app";
 import { getAuth, initializeAuth, browserLocalPersistence } from "firebase/auth";
-import { getFirestore } from "firebase/firestore";
+import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager } from "firebase/firestore";
 import { getStorage } from "firebase/storage";
 import { Capacitor } from "@capacitor/core";
 
@@ -22,8 +22,18 @@ export const auth = Capacitor.isNativePlatform()
   ? initializeAuth(app, { persistence: browserLocalPersistence })
   : getAuth(app);
 
-// Initialize Firestore Database
-export const db = getFirestore(app);
+// Initialize Firestore Database con caché local persistente (carga instantánea de chats, mensajes y pedidos)
+let dbInstance;
+try {
+  dbInstance = initializeFirestore(app, {
+    localCache: persistentLocalCache({
+      tabManager: persistentMultipleTabManager(),
+    }),
+  });
+} catch (_) {
+  dbInstance = getFirestore(app);
+}
+export const db = dbInstance;
 
 // Initialize Cloud Storage
 export const storage = getStorage(app);
