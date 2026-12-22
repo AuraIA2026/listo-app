@@ -17,6 +17,14 @@ import {
 } from '../utils/activeContractGuard'
 import { startInAppCall } from '../utils/callBus'
 import { VideoCameraIcon, PhoneCallIcon } from '../components/CallIcons'
+import WorkDurationPicker from '../components/WorkDurationPicker'
+import {
+  formatElapsedClock,
+  formatWorkDurationLabel,
+  formatEstimatedFinishClock,
+  formatRemainingWorkLabel,
+  resolveStartMs,
+} from '../utils/workTimerUtils'
 
 const txt = {
   es: {
@@ -311,42 +319,64 @@ const playChatMsgSound = () => {
 }
 
 /* ─────────────────────────────────────────────
-   WORKING TIMER — diseño 3D profesional
+   WORKING TIMER — Ciclo de tiempo en vivo + tiempo estimado de finalización
 ───────────────────────────────────────────── */
-function WorkingTimer({ startedAt, lang, isPro, onFinish }) {
+function WorkingTimer({ startedAt, startedAtMs, estimatedWorkMinutes, estimatedWorkLabel, lang, isPro, onFinish }) {
   const [elapsed, setElapsed] = useState(0)
 
+  const baseMs = useMemo(
+    () => resolveStartMs(startedAt, startedAtMs),
+    [startedAt?.seconds, startedAtMs] // eslint-disable-line
+  )
+
   useEffect(() => {
-    const base = startedAt?.seconds ? startedAt.seconds * 1000
-                 : startedAt ? new Date(startedAt).getTime()
-                 : Date.now()
-    const tick = () => setElapsed(Math.floor((Date.now() - base) / 1000))
+    const tick = () => setElapsed(Math.max(0, Math.floor((Date.now() - baseMs) / 1000)))
     tick()
     const id = setInterval(tick, 1000)
     return () => clearInterval(id)
-  }, [startedAt])
+  }, [baseMs])
 
-  const hrs     = Math.floor(elapsed / 3600)
-  const mins    = Math.floor((elapsed % 3600) / 60)
-  const secs    = elapsed % 60
-  const fmt     = (n) => String(n).padStart(2, '0')
-  const timeStr = hrs > 0
-    ? `${fmt(hrs)}:${fmt(mins)}:${fmt(secs)}`
-    : `${fmt(mins)}:${fmt(secs)}`
+  const timeStr = formatElapsedClock(elapsed)
+  const estMins = Number(estimatedWorkMinutes) || 0
+  const estLabel = estimatedWorkLabel || (estMins > 0 ? formatWorkDurationLabel(estMins, lang) : '')
+  const finishClock = estMins > 0 ? formatEstimatedFinishClock(baseMs, estMins, lang) : ''
+  const remainingLabel = estMins > 0 ? formatRemainingWorkLabel(elapsed, estMins, lang) : ''
 
-  const barColor = elapsed < 3600 ? '#10B981' : elapsed < 7200 ? '#F59E0B' : '#EF4444'
-  const glowColor = elapsed < 3600 ? 'rgba(16,185,129,0.6)' : elapsed < 7200 ? 'rgba(245,158,11,0.6)' : 'rgba(239,68,68,0.6)'
+  const isOverEstimate = estMins > 0 && elapsed >= estMins * 60
+  const barColor = isOverEstimate ? '#FBBF24' : (elapsed < 3600 ? '#10B981' : elapsed < 7200 ? '#F59E0B' : '#EF4444')
+  const glowColor = isOverEstimate ? 'rgba(251,191,36,0.6)' : (elapsed < 3600 ? 'rgba(16,185,129,0.6)' : elapsed < 7200 ? 'rgba(245,158,11,0.6)' : 'rgba(239,68,68,0.6)')
   const barDur   = elapsed < 3600 ? '3s' : elapsed < 7200 ? '2s' : '1s'
-  const label    = elapsed < 3600
-    ? (lang==='es'?'EN PROGRESO':'IN PROGRESS')
-    : elapsed < 7200
-    ? (lang==='es'?'TIEMPO CORRIENDO':'TIME RUNNING')
-    : (lang==='es'?'TIEMPO EXTENDIDO':'EXTENDED TIME')
+  const label    = lang === 'es' ? 'TRABAJANDO' : 'WORKING'
+
+  // Anillo circular de ciclo de tiempo
+  const r = 22
+  const circ = 2 * Math.PI * r
+  const ratio = estMins > 0 ? Math.min(1, elapsed / (estMins * 60)) : ((elapsed % 60) / 60)
+  const dashOffset = circ * (1 - Math.max(0.05, ratio))
+
+  const cycleRing = (
+    <div style={{ position: 'relative', width: 54, height: 54, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+      <svg width="54" height="54" viewBox="0 0 54 54" style={{ transform: 'rotate(-90deg)' }}>
+        <circle cx="27" cy="27" r={r} fill="rgba(0,0,0,0.18)" stroke="rgba(255,255,255,0.25)" strokeWidth="4.5" />
+        <circle
+          cx="27" cy="27" r={r}
+          fill="none"
+          stroke={isOverEstimate ? '#FDE047' : '#6EE7B7'}
+          strokeWidth="4.5"
+          strokeLinecap="round"
+          strokeDasharray={circ}
+          strokeDashoffset={dashOffset}
+          style={{ transition: 'stroke-dashoffset 0.8s linear' }}
+        />
+      </svg>
+      <span style={{ position: 'absolute', fontSize: 18 }}>🔧</span>
+    </div>
+  )
 
   return (
-    <div style={{ '--glow': glowColor, '--bar': barColor }}>
+    <div style={{ '--glow': glowColor, '--bar': barColor, width: '100%' }}>
       {isPro ? (
-        /* ── PRO: botón compacto 3D ── */
+        /* ── PRO: tarjeta 3D interactiva con ciclo de tiempo y botón de finalizar ── */
         <button
           onClick={onFinish}
           style={{
@@ -363,69 +393,83 @@ function WorkingTimer({ startedAt, lang, isPro, onFinish }) {
         >
           <div style={{
             background:'linear-gradient(135deg, #F26000 0%, #C24D00 100%)',
-            padding:'11px 16px',
-            display:'flex', alignItems:'center', justifyContent:'space-between', gap:10,
+            padding:'12px 14px',
             position:'relative', overflow:'hidden',
           }}>
-            {/* Barra deslizante de fondo */}
             <div style={{ position:'absolute', inset:0, overflow:'hidden', pointerEvents:'none' }}>
               <div style={{
                 position:'absolute', top:0, left:0, width:'35%', height:'100%',
-                background:'linear-gradient(90deg, transparent, rgba(255,255,255,0.3), transparent)',
+                background:'linear-gradient(90deg, transparent, rgba(255,255,255,0.28), transparent)',
                 animation:`timerSlide ${barDur} linear infinite`,
               }} />
             </div>
-            {/* Izquierda: icono + texto */}
-            <div style={{ display:'flex', alignItems:'center', gap:8, zIndex:1 }}>
+
+            <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', gap:10, position:'relative', zIndex:1 }}>
+              <div style={{ display:'flex', alignItems:'center', gap:10, minWidth:0, flex:1 }}>
+                {cycleRing}
+                <div style={{ textAlign:'left', minWidth:0 }}>
+                  <p style={{ margin:0, fontSize:10.5, color:'rgba(255,255,255,0.82)', fontWeight:800, letterSpacing:0.8, textTransform:'uppercase' }}>
+                    {lang==='es' ? 'Tiempo trabajando' : 'Time working'}
+                  </p>
+                  <p style={{ margin:'1px 0 0', fontSize:13.5, color:'#fff', fontWeight:900 }}>
+                    ✅ {lang==='es' ? 'Finalizar (¡Listo Patrón!)' : 'Finish (Done Boss!)'}
+                  </p>
+                </div>
+              </div>
+
+              {/* Reloj digital en vivo */}
               <div style={{
-                width:32, height:32, borderRadius:8,
-                background:'rgba(255,255,255,0.2)',
-                display:'flex', alignItems:'center', justifyContent:'center',
-                fontSize:16, flexShrink:0,
-                boxShadow:`0 2px 8px ${glowColor}`,
-              }}>📋</div>
-              <div style={{ textAlign:'left' }}>
-                <p style={{ margin:0, fontSize:11, color:'rgba(255,255,255,0.7)', fontWeight:600, letterSpacing:1, textTransform:'uppercase' }}>
-                  {lang==='es'?'Orden activa':'Active order'}
-                </p>
-                <p style={{ margin:0, fontSize:13, color:'#fff', fontWeight:800 }}>
-                  {lang==='es'?'Ver detalles →':'View details →'}
-                </p>
+                display:'flex', flexDirection:'column', alignItems:'center',
+                background:'rgba(15,23,42,0.28)', borderRadius:12,
+                padding:'6px 10px', flexShrink:0,
+                border:'1px solid rgba(255,255,255,0.32)',
+                animation:'timerPulse 2s ease infinite',
+              }}>
+                <span style={{ fontSize:9, color:'#FDE047', fontWeight:800, letterSpacing:1.2, textTransform:'uppercase' }}>{label}</span>
+                <span style={{
+                  fontSize:18, fontWeight:900, color:'#fff',
+                  fontVariantNumeric:'tabular-nums', letterSpacing:1.2,
+                  fontFamily:'monospace',
+                }}>{timeStr}</span>
+                <div style={{ display:'flex', alignItems:'center', gap:4, marginTop:1 }}>
+                  <div style={{ width:5, height:5, borderRadius:'50%', background:'#6EE7B7', animation:'dotBlink 1s ease infinite' }}/>
+                  <span style={{ fontSize:8.5, color:'#fff', fontWeight:800, letterSpacing:1 }}>EN VIVO</span>
+                </div>
               </div>
             </div>
-            {/* Derecha: timer */}
-            <div style={{
-              display:'flex', flexDirection:'column', alignItems:'center',
-              background:'rgba(255,255,255,0.18)', borderRadius:10,
-              padding:'6px 12px', zIndex:1, flexShrink:0,
-              border:'1px solid rgba(255,255,255,0.3)',
-              animation:'timerPulse 2s ease infinite',
-            }}>
-              <span style={{
-                fontSize:11, color:'#fff', fontWeight:700,
-                letterSpacing:2, textTransform:'uppercase',
-              }}>{label}</span>
-              <span style={{
-                fontSize:20, fontWeight:900, color:'#fff',
-                fontVariantNumeric:'tabular-nums', letterSpacing:2,
-                fontFamily:'monospace',
-                animation:'timerFlicker 4s ease infinite',
-              }}>{timeStr}</span>
-              <div style={{ display:'flex', alignItems:'center', gap:4, marginTop:2 }}>
-                <div style={{ width:5, height:5, borderRadius:'50%', background:'#fff', animation:'dotBlink 1s ease infinite' }}/>
-                <span style={{ fontSize:9, color:'#fff', fontWeight:700, letterSpacing:1 }}>LIVE</span>
+
+            {estLabel && (
+              <div style={{
+                marginTop: 10,
+                padding: '7px 10px',
+                borderRadius: 10,
+                background: 'rgba(15,23,42,0.28)',
+                border: '1px solid rgba(255,255,255,0.2)',
+                color: '#fff',
+                fontSize: 11.5,
+                fontWeight: 700,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                flexWrap: 'wrap',
+                position: 'relative',
+                zIndex: 1,
+                textAlign: 'left',
+              }}>
+                <span>⏱️ {lang==='es' ? 'Estimado:' : 'Est.:'} <strong style={{ color:'#FDE047' }}>{estLabel}</strong>{finishClock ? ` (🏁 ~${finishClock})` : ''}</span>
+                {remainingLabel && <span style={{ color: isOverEstimate ? '#FDE047' : '#A7F3D0', fontWeight: 800 }}>{remainingLabel}</span>}
               </div>
-            </div>
+            )}
           </div>
         </button>
       ) : (
-        /* ── CLIENTE: tarjeta compacta con timer 3D ── */
+        /* ── CLIENTE: tarjeta con ciclo de tiempo trabajando y tiempo estimado ── */
         <div style={{
           borderRadius:14, overflow:'hidden', marginBottom:8,
           background:'linear-gradient(135deg, #F26000 0%, #C24D00 100%)',
           boxShadow:'0 6px 0 #C24D00, 0 8px 20px rgba(242,96,0,0.35)',
         }}>
-          {/* Barra top */}
           <div style={{ height:3, background:'rgba(255,255,255,0.2)', overflow:'hidden' }}>
             <div style={{
               height:'100%', width:'35%',
@@ -433,48 +477,117 @@ function WorkingTimer({ startedAt, lang, isPro, onFinish }) {
               animation:`timerSlide ${barDur} linear infinite`,
             }} />
           </div>
-          <div style={{ padding:'12px 16px', display:'flex', alignItems:'center', gap:12 }}>
-            {/* Icono */}
-            <div style={{
-              width:40, height:40, borderRadius:10, flexShrink:0,
-              background:'rgba(255,255,255,0.15)',
-              border:'1px solid rgba(255,255,255,0.3)',
-              display:'flex', alignItems:'center', justifyContent:'center', fontSize:20,
-            }}>🔧</div>
-            {/* Texto */}
-            <div style={{ flex:1, minWidth:0 }}>
-              <p style={{ margin:0, fontSize:12, fontWeight:800, color:'#fff' }}>
-                {lang==='es'?'El profesional está trabajando':'Professional is working'}
-              </p>
-              <p style={{ margin:'2px 0 0', fontSize:10, color:'rgba(255,255,255,0.7)', whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis' }}>
-                {lang==='es'?'Recibirás una notificación al terminar':'You\'ll be notified when done'}
-              </p>
-            </div>
-            {/* Timer */}
-            <div style={{
-              display:'flex', flexDirection:'column', alignItems:'center',
-              background:'rgba(255,255,255,0.18)', borderRadius:10,
-              padding:'5px 10px', flexShrink:0,
-              border:'1px solid rgba(255,255,255,0.3)',
-              animation:'timerPulse 2s ease infinite',
-            }}>
-              <span style={{ fontSize:9, color:'#fff', fontWeight:700, letterSpacing:1.5, textTransform:'uppercase' }}>
-                {label}
-              </span>
-              <span style={{
-                fontSize:18, fontWeight:900, color:'#fff',
-                fontVariantNumeric:'tabular-nums', letterSpacing:2,
-                fontFamily:'monospace',
-                animation:'timerFlicker 4s ease infinite',
-              }}>{timeStr}</span>
-              <div style={{ display:'flex', alignItems:'center', gap:3 }}>
-                <div style={{ width:4, height:4, borderRadius:'50%', background:'#fff', animation:'dotBlink 1s ease infinite' }}/>
-                <span style={{ fontSize:8, color:'#fff', fontWeight:700, letterSpacing:1 }}>LIVE</span>
+          <div style={{ padding:'12px 14px' }}>
+            <div style={{ display:'flex', alignItems:'center', gap:10 }}>
+              {cycleRing}
+              <div style={{ flex:1, minWidth:0 }}>
+                <p style={{ margin:0, fontSize:12.5, fontWeight:900, color:'#fff' }}>
+                  {lang==='es' ? 'El profesional está trabajando' : 'Professional is working'}
+                </p>
+                <p style={{ margin:'2px 0 0', fontSize:10.5, color:'rgba(255,255,255,0.82)' }}>
+                  {lang==='es' ? 'Ciclo de tiempo en vivo' : 'Live work timer'}
+                </p>
+              </div>
+              <div style={{
+                display:'flex', flexDirection:'column', alignItems:'center',
+                background:'rgba(15,23,42,0.28)', borderRadius:12,
+                padding:'6px 10px', flexShrink:0,
+                border:'1px solid rgba(255,255,255,0.32)',
+                animation:'timerPulse 2s ease infinite',
+              }}>
+                <span style={{ fontSize:8.5, color:'#FDE047', fontWeight:800, letterSpacing:1.2, textTransform:'uppercase' }}>
+                  {label}
+                </span>
+                <span style={{
+                  fontSize:17, fontWeight:900, color:'#fff',
+                  fontVariantNumeric:'tabular-nums', letterSpacing:1.2,
+                  fontFamily:'monospace',
+                }}>{timeStr}</span>
+                <div style={{ display:'flex', alignItems:'center', gap:3 }}>
+                  <div style={{ width:4, height:4, borderRadius:'50%', background:'#6EE7B7', animation:'dotBlink 1s ease infinite' }}/>
+                  <span style={{ fontSize:8, color:'#fff', fontWeight:800, letterSpacing:1 }}>EN VIVO</span>
+                </div>
               </div>
             </div>
+
+            {estLabel && (
+              <div style={{
+                marginTop: 10,
+                padding: '7px 10px',
+                borderRadius: 10,
+                background: 'rgba(15,23,42,0.28)',
+                border: '1px solid rgba(255,255,255,0.2)',
+                color: '#fff',
+                fontSize: 11.5,
+                fontWeight: 700,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                flexWrap: 'wrap',
+              }}>
+                <span>⏱️ {lang==='es' ? 'Tiempo estimado:' : 'Estimated:'} <strong style={{ color:'#FDE047' }}>{estLabel}</strong>{finishClock ? ` (🏁 ~${finishClock})` : ''}</span>
+                {remainingLabel && <span style={{ color: isOverEstimate ? '#FDE047' : '#A7F3D0', fontWeight: 800 }}>{remainingLabel}</span>}
+              </div>
+            )}
           </div>
         </div>
       )}
+    </div>
+  )
+}
+
+/* ── Modal para elegir tiempo estimado del trabajo antes de iniciar "Trabajando" desde OrdersPage ── */
+function DealEtaModal({ order, lang, onConfirm, onClose }) {
+  const isEs = lang === 'es'
+  const [estimatedMins, setEstimatedMins] = useState(Number(order?.estimatedWorkMinutes) || 60)
+  const [saving, setSaving] = useState(false)
+
+  return (
+    <div className="review-overlay" onClick={onClose} style={{ zIndex: 1000000 }}>
+      <div className="review-modal" onClick={e => e.stopPropagation()} style={{ textAlign: 'center' }}>
+        <button className="review-close" onClick={onClose}>✕</button>
+        <div style={{ fontSize: 46, margin: '0 0 8px' }}>🤝</div>
+        <h3 style={{ fontSize: 20, fontWeight: 900, color: '#1A1A2E', margin: '0 0 4px' }}>
+          {isEs ? 'Cerrar trato e iniciar trabajo' : 'Close deal & start work'}
+        </h3>
+        <p style={{ fontSize: 13, color: '#64748B', margin: '0 0 8px' }}>
+          {order?.pro || (isEs ? 'Cliente' : 'Client')}
+        </p>
+
+        <WorkDurationPicker
+          valueMinutes={estimatedMins}
+          onChange={setEstimatedMins}
+          lang={lang}
+        />
+
+        <button
+          disabled={saving}
+          onClick={async () => {
+            setSaving(true)
+            await onConfirm(order, estimatedMins, formatWorkDurationLabel(estimatedMins, lang))
+            setSaving(false)
+          }}
+          style={{
+            width: '100%', padding: 15, borderRadius: 14,
+            background: 'linear-gradient(135deg, #10B981, #059669)', color: '#fff',
+            border: 'none', fontWeight: 900, fontSize: 16, cursor: 'pointer',
+            boxShadow: '0 4px 16px rgba(16,185,129,0.35)', marginBottom: 10,
+          }}
+        >
+          {saving ? '...' : `✅ ${isEs ? 'Confirmar trato y empezar cronómetro' : 'Confirm deal & start timer'}`}
+        </button>
+        <button
+          onClick={onClose}
+          style={{
+            width: '100%', padding: 12, borderRadius: 14,
+            background: '#F1F5F9', border: 'none', color: '#64748B',
+            fontWeight: 700, fontSize: 14, cursor: 'pointer',
+          }}
+        >
+          {isEs ? 'Cancelar' : 'Cancel'}
+        </button>
+      </div>
     </div>
   )
 }
@@ -846,6 +959,7 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
   const [unread,         setUnread]         = useState(0)
   const [chatTarget,     setChatTarget]     = useState(null)
   const [workDoneOrder,  setWorkDoneOrder]  = useState(null)  // modal Pedidos Listo
+  const [dealEtaOrder,   setDealEtaOrder]   = useState(null)  // modal Tiempo estimado al cerrar trato
   const [reciboModalOrder, setReciboModalOrder] = useState(null)
   const [showMantenimientoModal, setShowMantenimientoModal] = useState(false)
   const [cancelTarget,   setCancelTarget]   = useState(null)   // pedido a cancelar/rechazar
@@ -939,8 +1053,44 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
   const advanceStatus = async (id, currentStatus, overrideNext = null) => {
     const next = overrideNext || nextStatus[currentStatus]
     if (!next) return
-    const extraFields = next === 'working' ? { workingStartedAt: serverTimestamp() } : {}
-    await updateDoc(doc(db, 'orders', id), { status:next, ...extraFields }).catch(e => console.error(e))
+    const extraFields = next === 'working'
+      ? { workingStartedAt: serverTimestamp(), workingStartedAtMs: Date.now() }
+      : {}
+    await updateDoc(doc(db, 'orders', id), { status:next, updatedAt: serverTimestamp(), ...extraFields }).catch(e => console.error(e))
+  }
+
+  const handleConfirmDealWithEta = async (o, estMinutes, estLabel) => {
+    if (!o?.id) return
+    const startedNowMs = Date.now()
+    const cleanMins = Math.max(10, Math.round(Number(estMinutes) || 60))
+    const finalLabel = estLabel || formatWorkDurationLabel(cleanMins, lang)
+    try {
+      await updateDoc(doc(db, 'orders', o.id), {
+        status: 'working',
+        workingStartedAt: serverTimestamp(),
+        workingStartedAtMs: startedNowMs,
+        estimatedWorkMinutes: cleanMins,
+        estimatedWorkLabel: finalLabel,
+        updatedAt: serverTimestamp(),
+      })
+      if (o.clientId) {
+        await addDoc(collection(db, 'notificaciones'), {
+          userId:    o.clientId,
+          orderId:   o.id,
+          type:      'trato_confirmed',
+          title:     lang === 'es' ? '🤝 ¡Trato Confirmado!' : '🤝 Deal Confirmed!',
+          text:      lang === 'es'
+            ? `${o.proName || userData?.name || 'El profesional'} confirmó el trato y ya está trabajando. Tiempo estimado de finalización: ${finalLabel}.`
+            : `${o.proName || userData?.name || 'The professional'} confirmed the deal and started working. Estimated completion time: ${finalLabel}.`,
+          read:      false,
+          icon:      '🔧',
+          createdAt: serverTimestamp(),
+        }).catch(() => {})
+      }
+    } catch (e) {
+      console.error(e)
+    }
+    setDealEtaOrder(null)
   }
 
   const handleAccept = async (id, eta) => {
@@ -1205,14 +1355,17 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
         <button className="oc-btn track" onClick={()=>navigate('tracking',o)} style={{ width: '100%', marginBottom: 8 }}>📍 {T.track}</button>
       )}
       {o.status==='onway'   && isProForOrder && <button className="oc-btn trato" onClick={()=>advanceStatus(o.id,o.status)}>{T.status.arrived}</button>}
-      {o.status==='arrived' && isProForOrder && <button className="oc-btn trato" onClick={()=>advanceStatus(o.id,o.status)}>{T.tratoHecho}</button>}
-      {o.status==='trato'   && isProForOrder && <button className="oc-btn track" onClick={()=>advanceStatus(o.id,o.status)}>{T.status.working}</button>}
+      {o.status==='arrived' && isProForOrder && <button className="oc-btn trato" onClick={()=>setDealEtaOrder(o)}>{T.tratoHecho}</button>}
+      {o.status==='trato'   && isProForOrder && <button className="oc-btn track" onClick={()=>setDealEtaOrder(o)}>{T.status.working}</button>}
       {o.status==='working' && (
         <>
           <button className="oc-btn track" onClick={()=>navigate('tracking',o)} style={{ width: '100%', marginBottom: 8, background: '#FFF3EC', color: '#F26000', border: '1px solid currentColor' }}>📍 {T.track}</button>
           {isProForOrder ? (
             <WorkingTimer
               startedAt={o.workingStartedAt || o.updatedAt || o.createdAt}
+              startedAtMs={o.workingStartedAtMs || null}
+              estimatedWorkMinutes={o.estimatedWorkMinutes || null}
+              estimatedWorkLabel={o.estimatedWorkLabel || null}
               lang={lang}
               isPro={true}
               onFinish={() => setWorkDoneOrder(o)}
@@ -1220,6 +1373,9 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
           ) : (
             <WorkingTimer
               startedAt={o.workingStartedAt || o.updatedAt || o.createdAt}
+              startedAtMs={o.workingStartedAtMs || null}
+              estimatedWorkMinutes={o.estimatedWorkMinutes || null}
+              estimatedWorkLabel={o.estimatedWorkLabel || null}
               lang={lang}
               isPro={false}
               onFinish={null}
@@ -1551,6 +1707,7 @@ export default function OrdersPage({ lang = 'es', navigate, userData, userRole }
       {toast && <div className="orders-toast" role="status">🔔 {toast}</div>}
       {verifyingOrder && <ReceiptModal   order={verifyingOrder} lang={lang} onClose={()=>setVerifyingOrder(null)} onApprove={handlePaymentApprove} />}
       {detailsOrder   && <OrderDetailsModal order={detailsOrder} lang={lang} onClose={()=>setDetailsOrder(null)} onAccept={handleAccept} onDecline={handleDecline} />}
+      {dealEtaOrder   && <DealEtaModal order={dealEtaOrder} lang={lang} onClose={()=>setDealEtaOrder(null)} onConfirm={handleConfirmDealWithEta} />}
 
 
       {/* ── Modal Pedidos Listo (pro) ── */}

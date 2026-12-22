@@ -14,10 +14,18 @@ import ReportModal from '../components/ReportModal'
 import CallModal from '../components/CallModal'
 import FloatingChat from '../components/FloatingChat'
 import ImprevistoModal from '../components/ImprevistoModal'
+import WorkDurationPicker from '../components/WorkDurationPicker'
 import { getGoogleCalendarUrl, downloadIcsFile } from '../utils/calendarUtils'
 import { isOrderActiveForCommunication } from '../utils/activeContractGuard'
 import { startInAppCall } from '../utils/callBus'
 import { VideoCameraIcon, PhoneCallIcon } from '../components/CallIcons'
+import {
+  formatElapsedClock,
+  formatWorkDurationLabel,
+  formatEstimatedFinishClock,
+  formatRemainingWorkLabel,
+  resolveStartMs,
+} from '../utils/workTimerUtils'
 
 delete L.Icon.Default.prototype._getIconUrl
 L.Icon.Default.mergeOptions({
@@ -232,9 +240,38 @@ function SmoothMarker({ targetPos, icon, children, visible = true, isVan = false
 }
 
 /* ── Componentes de estado ─────────────────────────────────────────────────── */
-function WorkingAnimation({ lang }) {
+function WorkingAnimation({ lang, startedAt, startedAtMs, estimatedWorkMinutes, estimatedWorkLabel }) {
   const marqueeText = lang === 'es' ? 'TRABAJANDO • ' : 'WORKING • '
   const repeatedMarquee = Array(8).fill(marqueeText).join('')
+  const [elapsedSec, setElapsedSec] = useState(0)
+
+  const baseMs = useMemo(
+    () => resolveStartMs(startedAt, startedAtMs),
+    [startedAt?.seconds, startedAtMs] // eslint-disable-line
+  )
+
+  useEffect(() => {
+    const tick = () => setElapsedSec(Math.max(0, Math.floor((Date.now() - baseMs) / 1000)))
+    tick()
+    const id = setInterval(tick, 1000)
+    return () => clearInterval(id)
+  }, [baseMs])
+
+  const timeStr = formatElapsedClock(elapsedSec)
+  const estMins = Number(estimatedWorkMinutes) || 0
+  const estLabel = estimatedWorkLabel || (estMins > 0 ? formatWorkDurationLabel(estMins, lang) : '')
+  const finishClock = estMins > 0 ? formatEstimatedFinishClock(baseMs, estMins, lang) : ''
+  const remainingLabel = estMins > 0 ? formatRemainingWorkLabel(elapsedSec, estMins, lang) : ''
+
+  // Ciclo visual circular: si hay tiempo estimado, muestra progreso real; si no, ciclo continuo de 60s
+  const radius = 56
+  const circumference = 2 * Math.PI * radius
+  const progressRatio = estMins > 0
+    ? Math.min(1, elapsedSec / (estMins * 60))
+    : ((elapsedSec % 60) / 60)
+  const strokeOffset = circumference * (1 - Math.max(0.04, progressRatio))
+  const isOverEstimate = estMins > 0 && elapsedSec >= estMins * 60
+  const ringColor = isOverEstimate ? '#FBBF24' : '#34D399'
 
   return (
     <>
@@ -247,9 +284,13 @@ function WorkingAnimation({ lang }) {
           0% { transform: translate3d(0, 0, 0); }
           100% { transform: translate3d(-50%, 0, 0); }
         }
+        @keyframes liveDotBlink {
+          0%, 100% { opacity: 1; transform: scale(1); }
+          50% { opacity: 0.35; transform: scale(0.75); }
+        }
         .working-marquee-track {
           position: absolute;
-          top: 35%;
+          top: 30%;
           left: 0;
           width: 200%;
           display: flex;
@@ -257,7 +298,7 @@ function WorkingAnimation({ lang }) {
           white-space: nowrap;
           pointer-events: none;
           z-index: 1;
-          opacity: 0.12;
+          opacity: 0.10;
         }
         .working-marquee-content {
           display: flex;
@@ -269,19 +310,15 @@ function WorkingAnimation({ lang }) {
           animation: marqueeScroll 15s linear infinite;
         }
       `}</style>
-      <div className="working-anim-wrap">
+      <div className="working-anim-wrap" style={{ padding: '22px 16px', gap: 10 }}>
         <div className="working-marquee-track">
           <div className="working-marquee-content">{repeatedMarquee}{repeatedMarquee}</div>
         </div>
-        <div className="working-scene professional-scene" style={{ width:'auto', height:'140px' }}>
-          <div className="professional-worker-emoji" style={{ fontSize:'90px', animation:'workerFloat 2.5s ease-in-out infinite alternate' }}>👨‍🔧</div>
-          <div className="sparks"><span className="spark s1">✦</span><span className="spark s2">★</span><span className="spark s3">✦</span></div>
-        </div>
+
         <div style={{
-          marginTop: '12px',
           color: '#fff',
           fontWeight: 900,
-          fontSize: '22px',
+          fontSize: '18px',
           letterSpacing: '1.5px',
           textTransform: 'uppercase',
           animation: 'workingPulse 1.5s ease-in-out infinite alternate',
@@ -290,8 +327,89 @@ function WorkingAnimation({ lang }) {
           alignItems: 'center',
           gap: '8px'
         }}>
-          🔧 {lang === 'es' ? 'TRABAJANDO' : 'WORKING'}
+          🔧 {lang === 'es' ? 'TRABAJANDO EN CURSO' : 'WORK IN PROGRESS'}
         </div>
+
+        {/* Ciclo de tiempo circular en tiempo real */}
+        <div style={{ position: 'relative', width: 144, height: 144, display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 2, margin: '4px 0' }}>
+          <svg width="144" height="144" viewBox="0 0 144 144" style={{ transform: 'rotate(-90deg)' }}>
+            <circle
+              cx="72" cy="72" r={radius}
+              fill="rgba(15, 23, 42, 0.38)"
+              stroke="rgba(255,255,255,0.22)"
+              strokeWidth="9"
+            />
+            <circle
+              cx="72" cy="72" r={radius}
+              fill="none"
+              stroke={ringColor}
+              strokeWidth="9"
+              strokeLinecap="round"
+              strokeDasharray={circumference}
+              strokeDashoffset={strokeOffset}
+              style={{ transition: 'stroke-dashoffset 0.8s linear, stroke 0.3s ease' }}
+            />
+          </svg>
+          <div style={{
+            position: 'absolute',
+            inset: 0,
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            color: '#FFFFFF',
+            textAlign: 'center',
+          }}>
+            <span style={{ fontSize: 18, lineHeight: 1, marginBottom: 3 }}>👨‍🔧</span>
+            <span style={{
+              fontFamily: 'monospace',
+              fontVariantNumeric: 'tabular-nums',
+              fontSize: 20,
+              fontWeight: 900,
+              letterSpacing: 1,
+              lineHeight: 1.1,
+            }}>
+              {timeStr}
+            </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginTop: 4 }}>
+              <span style={{
+                width: 6, height: 6, borderRadius: '50%',
+                background: ringColor,
+                animation: 'liveDotBlink 1s ease-in-out infinite',
+              }} />
+              <span style={{ fontSize: 9.5, fontWeight: 800, letterSpacing: 1, opacity: 0.9 }}>
+                {lang === 'es' ? 'TIEMPO ACTIVO' : 'ACTIVE TIME'}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Tiempo estimado del trabajo acordado con el cliente */}
+        {estLabel && (
+          <div style={{
+            zIndex: 2,
+            background: 'rgba(15, 23, 42, 0.45)',
+            border: '1px solid rgba(255,255,255,0.25)',
+            borderRadius: 14,
+            padding: '9px 14px',
+            width: '100%',
+            maxWidth: 320,
+            color: '#FFFFFF',
+            textAlign: 'center',
+            backdropFilter: 'blur(6px)',
+          }}>
+            <div style={{ fontSize: 12.5, fontWeight: 800 }}>
+              ⏱️ {lang === 'es' ? 'Tiempo estimado:' : 'Estimated time:'}{' '}
+              <span style={{ color: '#FDE047' }}>{estLabel}</span>
+              {finishClock ? ` · 🏁 ~${finishClock}` : ''}
+            </div>
+            {remainingLabel && (
+              <div style={{ fontSize: 11.5, fontWeight: 700, color: isOverEstimate ? '#FDE047' : '#A7F3D0', marginTop: 3 }}>
+                {remainingLabel}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </>
   )
@@ -306,17 +424,32 @@ function VanRetreatAnimation({ lang }) {
 }
 
 /* ── TratoScreen — SOLO para el PRO ─────────────────────────────────────────
-   El cliente ya no ve botones aquí, solo el pro confirma el trato
+   El cliente ya no ve botones aquí, solo el pro confirma el trato y define
+   el tiempo estimado en que terminará el trabajo.
 ───────────────────────────────────────────────────────────────────────────── */
 function TratoScreenPro({ lang, proName, onAccept, onDecline }) {
-  const safeName = proName && proName !== 'undefined' ? proName : (lang==='es'?'El profesional':'The professional')
+  const [estimatedMins, setEstimatedMins] = useState(60)
   return (
     <div className="trato-screen fade-up">
       <div className="trato-icon">🤝</div>
       <h3 className="trato-title">{lang==='es'?'¿Cerramos el trato?':'Close the deal?'}</h3>
-      <p className="trato-sub">{lang==='es'?`Confirma que acordaste el trabajo con el cliente`:`Confirm you agreed on the job with the client`}</p>
+      <p className="trato-sub">
+        {lang==='es'
+          ? 'Acuerda el servicio e indica al cliente el tiempo estimado de finalización'
+          : 'Confirm the agreement and give the client an estimated completion time'}
+      </p>
+      <WorkDurationPicker
+        valueMinutes={estimatedMins}
+        onChange={setEstimatedMins}
+        lang={lang}
+      />
       <div className="trato-buttons">
-        <button className="trato-btn accept" onClick={onAccept}>✅ {lang==='es'?'Trato hecho':'Deal made'}</button>
+        <button
+          className="trato-btn accept"
+          onClick={() => onAccept(estimatedMins, formatWorkDurationLabel(estimatedMins, lang))}
+        >
+          ✅ {lang==='es'?'Trato hecho':'Deal made'}
+        </button>
         <button className="trato-btn decline" onClick={onDecline}>❌ {lang==='es'?'Declinado':'Declined'}</button>
       </div>
     </div>
@@ -570,9 +703,16 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
     uid:      isOrderPro ? (orderClientId || professional?.otherUid) : (orderProId || professional?.otherUid || professional?.uid),
   }
 
+  const initOrderStatus = professional?.status || 'pending'
   const [eta,            setEta]            = useState(professional?.estimatedTime || 15)
-  const [status,         setStatus]         = useState('on_way')
-  const [workStatus,     setWorkStatus]     = useState('tracking')
+  const [status,         setStatus]         = useState(initOrderStatus === 'arrived' || initOrderStatus === 'trato' ? 'arrived' : 'on_way')
+  const [workStatus,     setWorkStatus]     = useState(
+    initOrderStatus === 'working' ? 'working'
+      : initOrderStatus === 'done' ? 'done'
+      : initOrderStatus === 'cancelled' ? 'declined_done'
+      : (initOrderStatus === 'arrived' || initOrderStatus === 'trato') ? 'awaiting_deal'
+      : 'tracking'
+  )
   const [vanVisible,     setVanVisible]     = useState(true)
   const [showChat,       setShowChat]       = useState(false)
   const [showArrivingAlert, setShowArrivingAlert] = useState(false)
@@ -580,6 +720,10 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
   const [paymentStatus, setPaymentStatus] = useState(professional?.paymentStatus || null)
   // Estado real del pedido controlado por el comercio (Comandera): pending → cooking → ready → completed
   const [orderStatus, setOrderStatus] = useState(professional?.status || 'pending')
+  const [workingStartedAt, setWorkingStartedAt] = useState(professional?.workingStartedAt || null)
+  const [workingStartedAtMs, setWorkingStartedAtMs] = useState(professional?.workingStartedAtMs || null)
+  const [estimatedWorkMinutes, setEstimatedWorkMinutes] = useState(professional?.estimatedWorkMinutes || null)
+  const [estimatedWorkLabel, setEstimatedWorkLabel] = useState(professional?.estimatedWorkLabel || null)
   const [showImprevistoModal, setShowImprevistoModal] = useState(false)
   const [expandedMap, setExpandedMap]                 = useState(false)
 
@@ -635,9 +779,13 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
         if (d.status === 'working') setWorkStatus('working')
         if (d.status === 'done') { setWorkStatus('done'); setShowChat(false) }
         if (d.status === 'cancelled') { setWorkStatus('declined_done'); setShowChat(false) }
-        if (d.status === 'arrived') { setStatus('arrived'); setWorkStatus('awaiting_deal'); stopArrivingSound() }
+        if (d.status === 'arrived' || d.status === 'trato') { setStatus('arrived'); setWorkStatus('awaiting_deal'); stopArrivingSound() }
         if (d.estimatedTime !== undefined) setEta(d.estimatedTime)
         if (d.paymentStatus !== undefined) setPaymentStatus(d.paymentStatus)
+        if (d.workingStartedAt !== undefined) setWorkingStartedAt(d.workingStartedAt)
+        if (d.workingStartedAtMs !== undefined) setWorkingStartedAtMs(d.workingStartedAtMs)
+        if (d.estimatedWorkMinutes !== undefined) setEstimatedWorkMinutes(d.estimatedWorkMinutes)
+        if (d.estimatedWorkLabel !== undefined) setEstimatedWorkLabel(d.estimatedWorkLabel)
         
         if (d.clientId) setOrderClientId(d.clientId)
         if (d.proId) setOrderProId(d.proId)
@@ -854,18 +1002,30 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
   // ── PRO confirma trato → notifica al cliente ──────────────────────────────
   const [tratoConfirming, setTratoConfirming] = useState(false)
 
-  const handleAccept = async () => {
+  const handleAccept = async (estMinutes = 60, estLabel = null) => {
     stopArrivingSound()
+    const startedNowMs = Date.now()
+    const cleanMins = Math.max(10, Math.round(Number(estMinutes) || 60))
+    const finalLabel = estLabel || formatWorkDurationLabel(cleanMins, lang)
+
     setTratoConfirming(true) // inicia animación
-    setWorkStatus('working')  // cambia estado — cliente ve WorkingAnimation
+    setWorkingStartedAtMs(startedNowMs)
+    setEstimatedWorkMinutes(cleanMins)
+    setEstimatedWorkLabel(finalLabel)
+    setWorkStatus('working')  // cambia estado — pro y cliente ven ciclo de tiempo trabajando
 
     try {
       if (professional?.id) {
         await updateDoc(doc(db, 'orders', professional.id), {
           status: 'working',
           workingStartedAt: serverTimestamp(),
+          workingStartedAtMs: startedNowMs,
+          estimatedWorkMinutes: cleanMins,
+          estimatedWorkLabel: finalLabel,
+          updatedAt: serverTimestamp(),
         })
       }
+      const proDisplayName = professional?.proName || auth.currentUser?.displayName || 'El profesional'
       if (professional?.clientId) {
         await addDoc(collection(db, 'notificaciones'), {
           userId:    professional.clientId,
@@ -873,8 +1033,8 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
           type:      'trato_confirmed',
           title:     lang === 'es' ? '🤝 ¡Trato Confirmado!' : '🤝 Deal Confirmed!',
           text:      lang === 'es'
-            ? `${pro.name} confirmó el trato y ya está trabajando en tu solicitud.`
-            : `${pro.name} confirmed the deal and is already working on your request.`,
+            ? `${proDisplayName} confirmó el trato y ya está trabajando. Tiempo estimado de finalización: ${finalLabel}.`
+            : `${proDisplayName} confirmed the deal and started working. Estimated completion time: ${finalLabel}.`,
           read:      false,
           icon:      '🔧',
           createdAt: serverTimestamp(),
@@ -1221,7 +1381,15 @@ export default function TrackingPage({ lang = 'es', navigate, professional, user
           <TratoScreenUser lang={lang} proName={pro.name} />
         )}
 
-        {workStatus==='working'    && <WorkingAnimation lang={lang} />}
+        {workStatus==='working' && (
+          <WorkingAnimation
+            lang={lang}
+            startedAt={workingStartedAt}
+            startedAtMs={workingStartedAtMs}
+            estimatedWorkMinutes={estimatedWorkMinutes}
+            estimatedWorkLabel={estimatedWorkLabel}
+          />
+        )}
         {workStatus==='retreating' && <VanRetreatAnimation lang={lang} />}
 
         {workStatus==='declined_done' && (
