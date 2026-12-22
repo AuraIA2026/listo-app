@@ -229,6 +229,7 @@ export default function MantenimientoPreventivoModal({ lang = 'es', onClose, nav
                 <input 
                   type="date" 
                   required 
+                  min={(() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })()}
                   value={nextDate} 
                   onChange={e => setNextDate(e.target.value)}
                 />

@@ -1,11 +1,17 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import { collection, addDoc, serverTimestamp, getDoc, doc, increment, updateDoc, query, where, onSnapshot, getDocs } from 'firebase/firestore'
 import { auth, db } from '../firebase'
 import './BookingPage.css'
 
 import { bookingTxt } from './bookingTexts'
 import { avatarColors, timeSlots } from './bookingData'
-import { getDays } from './bookingUtils'
+import {
+  getDays,
+  isDateInPast,
+  isTimeSlotPast,
+  normalizeSlotKey,
+  formatLiveClockLabel,
+} from './bookingUtils'
 
 import { MapContainer, TileLayer, Marker, useMapEvents, useMap } from 'react-leaflet'
 import 'leaflet/dist/leaflet.css'
@@ -30,7 +36,16 @@ function MapCenterUpdater({ center }) {
 
 export default function BookingPage({ lang = 'es', navigate, professional, userData }) {
   const T = bookingTxt[lang]
-  const days = getDays(lang)
+
+  // Reloj en tiempo real (se actualiza cada 15s para bloquear automáticamente horas y fechas que acaban de pasar)
+  const [now, setNow] = useState(() => new Date())
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 15000)
+    return () => clearInterval(timer)
+  }, [])
+
+  const todayKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}`
+  const days = useMemo(() => getDays(lang, now), [lang, todayKey]) // eslint-disable-line
 
   const pro = professional || {
     id: 'unknown',
@@ -42,9 +57,15 @@ export default function BookingPage({ lang = 'es', navigate, professional, userD
   }
 
   const [step, setStep] = useState(1)
-  const [selectedDay, setSelectedDay] = useState(null)
+  const [selectedDayKey, setSelectedDayKey] = useState(null)
   const [selectedTime, setSelectedTime] = useState(null)
+  const [scheduleWarning, setScheduleWarning] = useState('')
   const [address, setAddress] = useState('')
+
+  const selectedDayObj = useMemo(
+    () => days.find(d => d.dateKey === selectedDayKey) || null,
+    [days, selectedDayKey]
+  )
   const [addressCoords, setAddressCoords] = useState(null)
   const [isEmergency, setIsEmergency] = useState(false)
   const [showMap, setShowMap] = useState(false)
@@ -128,13 +149,37 @@ export default function BookingPage({ lang = 'es', navigate, professional, userD
     } catch (err) { console.error('Error manual map reverse geocoding', err) }
   }
 
+  // Si el reloj avanza en tiempo real y el día o la hora seleccionada ya pasó, deseleccionar automáticamente
+  useEffect(() => {
+    if (isEmergency) return
+    if (selectedDayKey && !selectedDayObj) {
+      setSelectedDayKey(null)
+      setSelectedTime(null)
+      setScheduleWarning(
+        lang === 'es'
+          ? '⏰ La fecha seleccionada ya pasó. Elige una fecha actual o futura.'
+          : '⏰ The selected date has passed. Please pick a current or future date.'
+      )
+      return
+    }
+    if (selectedDayObj && selectedTime && isTimeSlotPast(selectedDayObj, selectedTime, now)) {
+      setSelectedTime(null)
+      setScheduleWarning(
+        lang === 'es'
+          ? `⏰ La hora ${selectedTime} ya pasó. Elige una hora posterior a la hora actual.`
+          : `⏰ ${selectedTime} has already passed. Please choose a later time.`
+      )
+    }
+  }, [now, selectedDayKey, selectedDayObj, selectedTime, isEmergency, lang])
+
   // ── Listener para Bloqueo de Horarios Dinámicos ──
   useEffect(() => {
-    if (selectedDay === null || pro.id === 'unknown' || pro.id === 'desconocido') {
+    if (!selectedDayObj || pro.id === 'unknown' || pro.id === 'desconocido') {
       setRealBusySlots([])
       return
     }
-    const currentDayToken = `${days[selectedDay]?.dayName} ${days[selectedDay]?.dayNum}`
+    const currentDayToken = `${selectedDayObj.dayName} ${selectedDayObj.dayNum}`
+    const currentDateKey = selectedDayObj.dateKey
     const q = query(collection(db, 'orders'), where('proId', '==', pro.id))
 
     // Obtenemos los turnos en vivo.
@@ -142,19 +187,22 @@ export default function BookingPage({ lang = 'es', navigate, professional, userD
       const busyTimes = []
       snap.forEach(docSnap => {
         const d = docSnap.data()
-        // Solo bloqueamos turnos del mismo día que estén pedientes o aceptados/en curso
-        if (d.dateToken === currentDayToken && ['pending', 'accepted', 'onway', 'working'].includes(d.status)) {
+        const sameDay = d.dateKey ? d.dateKey === currentDateKey : d.dateToken === currentDayToken
+        // Solo bloqueamos turnos del mismo día que estén pendientes o aceptados/en curso
+        if (sameDay && ['pending', 'accepted', 'onway', 'working'].includes(d.status)) {
           if (d.timeToken && d.timeToken !== 'Lo antes posible (ASAP)' && d.timeToken !== 'ASAP') {
-            busyTimes.push(d.timeToken)
+            busyTimes.push(normalizeSlotKey(d.timeToken))
           }
         }
       })
       setRealBusySlots(busyTimes)
       // Si el turno que eligió mágicamente se ocupa antes de avanzar, lo quitamos
-      if (busyTimes.includes(selectedTime)) setSelectedTime(null)
+      if (selectedTime && busyTimes.includes(normalizeSlotKey(selectedTime))) {
+        setSelectedTime(null)
+      }
     })
     return () => unsubscribe()
-  }, [selectedDay, pro.id]) // eslint-disable-line
+  }, [selectedDayObj?.dateKey, pro.id]) // eslint-disable-line
 
   const [notes, setNotes] = useState('')
   const [problemPhotos, setProblemPhotos] = useState([])
@@ -187,10 +235,33 @@ export default function BookingPage({ lang = 'es', navigate, professional, userD
   const [loading, setLoading] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
 
-  const canNext1 = (selectedDay !== null && selectedTime !== null) || isEmergency
+  const selectedSlotIsValid = Boolean(
+    selectedDayObj &&
+    selectedTime &&
+    !isDateInPast(selectedDayObj, now) &&
+    !isTimeSlotPast(selectedDayObj, selectedTime, now) &&
+    !realBusySlots.includes(normalizeSlotKey(selectedTime))
+  )
+  const canNext1 = selectedSlotIsValid || isEmergency
   const canNext2 = address.trim().length > 0 || addressCoords !== null
 
   const handleConfirmOrder = async () => {
+    // Re-validación estricta en tiempo real justo antes de confirmar
+    if (!isEmergency) {
+      const liveNow = new Date()
+      setNow(liveNow)
+      if (!selectedDayObj || !selectedTime || isDateInPast(selectedDayObj, liveNow) || isTimeSlotPast(selectedDayObj, selectedTime, liveNow)) {
+        const msg = lang === 'es'
+          ? '⏰ Esa fecha u hora ya pasó. Selecciona un horario actual o futuro.'
+          : '⏰ That date or time has already passed. Please select a future slot.'
+        setScheduleWarning(msg)
+        setErrorMsg(msg)
+        setSelectedTime(null)
+        setStep(1)
+        return
+      }
+    }
+
     setLoading(true); setErrorMsg('')
     try {
       let proSnap = null;
@@ -236,7 +307,8 @@ export default function BookingPage({ lang = 'es', navigate, professional, userD
         proAvatar: pro.avatar || '',
         proPhotoURL: pro.photoURL || pro.img || null,
         proPhone: pro.phone || '',
-        dateToken: isEmergency ? (lang === 'es' ? 'Hoy mismo' : 'Today') : `${days[selectedDay]?.dayName} ${days[selectedDay]?.dayNum}`,
+        dateToken: isEmergency ? (lang === 'es' ? 'Hoy mismo' : 'Today') : `${selectedDayObj?.dayName} ${selectedDayObj?.dayNum}`,
+        dateKey: isEmergency ? days[0]?.dateKey : (selectedDayObj?.dateKey || null),
         timeToken: isEmergency ? (lang === 'es' ? 'Lo antes posible (ASAP)' : 'ASAP') : selectedTime,
         clientAddress: address,
         address: address,
@@ -456,8 +528,9 @@ export default function BookingPage({ lang = 'es', navigate, professional, userD
             <div style={{ textAlign: 'center', marginBottom: '28px' }}>
               <button className="emergency-clean-btn pulse-glow" onClick={() => {
                 setIsEmergency(true)
-                setSelectedDay(null)
+                setSelectedDayKey(null)
                 setSelectedTime(null)
+                setScheduleWarning('')
                 setUrgency(2)
                 setStep(2) // Salto directo sin forzar día
               }}>
@@ -472,34 +545,129 @@ export default function BookingPage({ lang = 'es', navigate, professional, userD
 
             <div className="or-divider">{lang === 'es' ? 'O agenda un horario' : 'Or schedule a time'}</div>
 
-            <div className="date-scroll">
-              {days.map((d, i) => (
-                <button key={i} className={`day-card ${selectedDay === i && !isEmergency ? 'selected' : ''} ${d.isToday ? 'today' : ''}`} onClick={() => { setSelectedDay(i); setIsEmergency(false) }}>
-                  <span className="day-name">{d.dayName}</span>
-                  <span className="day-num">{d.dayNum}</span>
-                  <span className="day-month">{d.month}</span>
-                  {d.isToday && <span className="today-dot" />}
-                </button>
-              ))}
+            <div className="booking-live-clock">
+              <span>🕒</span>
+              <span>
+                {lang === 'es' ? 'Hora actual:' : 'Current time:'} <strong>{formatLiveClockLabel(now, lang)}</strong>
+              </span>
             </div>
-            {selectedDay !== null && !isEmergency && (
-              <div className="time-grid fade-up">
-                <p className="time-label">{T.selectTime} <span className="live-status">● En vivo</span></p>
-                <div className="time-slots">
-                  {timeSlots.map(t => {
-                    const isBusy = realBusySlots.includes(t)
-                    return (
-                      <button key={t} className={`time-slot ${selectedTime === t && !isEmergency ? 'selected' : ''} ${isBusy ? 'busy' : ''}`} onClick={() => { if (!isBusy) { setSelectedTime(t); setIsEmergency(false) } }}>
-                        {t}
-                        {isBusy && <span className="busy-tag">{lang === 'es' ? 'Ocupado' : 'Busy'}</span>}
-                      </button>
-                    )
-                  })}
-                </div>
+
+            {scheduleWarning && (
+              <div className="booking-schedule-warning" role="alert">
+                {scheduleWarning}
               </div>
             )}
+
+            <div className="date-scroll">
+              {days.map((d) => {
+                const dayHasSlots = timeSlots.some(t => !isTimeSlotPast(d, t, now))
+                const isSelected = selectedDayKey === d.dateKey && !isEmergency
+                return (
+                  <button
+                    key={d.dateKey}
+                    type="button"
+                    disabled={!dayHasSlots}
+                    className={`day-card ${isSelected ? 'selected' : ''} ${d.isToday ? 'today' : ''} ${!dayHasSlots ? 'day-past' : ''}`}
+                    onClick={() => {
+                      if (!dayHasSlots) return
+                      setSelectedDayKey(d.dateKey)
+                      setIsEmergency(false)
+                      setScheduleWarning('')
+                      // Si la hora que tenía elegida ya pasó en el nuevo día, limpiarla al instante
+                      if (selectedTime && isTimeSlotPast(d, selectedTime, now)) {
+                        setSelectedTime(null)
+                      }
+                    }}
+                  >
+                    <span className="day-name">{d.isToday ? (lang === 'es' ? 'HOY' : 'TODAY') : d.dayName}</span>
+                    <span className="day-num">{d.dayNum}</span>
+                    <span className="day-month">{d.month}</span>
+                    {!dayHasSlots && (
+                      <span className="day-closed-tag">{lang === 'es' ? 'Cerrado' : 'Ended'}</span>
+                    )}
+                    {d.isToday && dayHasSlots && <span className="today-dot" />}
+                  </button>
+                )
+              })}
+            </div>
+            {selectedDayObj && !isEmergency && (() => {
+              const availableCount = timeSlots.filter(
+                t => !isTimeSlotPast(selectedDayObj, t, now) && !realBusySlots.includes(normalizeSlotKey(t))
+              ).length
+              return (
+                <div className="time-grid fade-up">
+                  <p className="time-label">
+                    {T.selectTime} <span className="live-status">● En vivo</span>
+                  </p>
+                  {availableCount === 0 && (
+                    <div className="booking-schedule-warning">
+                      {lang === 'es'
+                        ? '⏰ No quedan horarios disponibles para este día. Selecciona otro día o usa "SOLICITAR AHORA".'
+                        : '⏰ No time slots remain for this day. Pick another day or use "REQUEST NOW".'}
+                    </div>
+                  )}
+                  <div className="time-slots">
+                    {timeSlots.map(t => {
+                      const isPast = isTimeSlotPast(selectedDayObj, t, now)
+                      const isBusy = !isPast && realBusySlots.includes(normalizeSlotKey(t))
+                      const isDisabled = isPast || isBusy
+                      return (
+                        <button
+                          key={t}
+                          type="button"
+                          disabled={isDisabled}
+                          className={`time-slot ${selectedTime === t && !isEmergency && !isDisabled ? 'selected' : ''} ${isPast ? 'past' : ''} ${isBusy ? 'busy' : ''}`}
+                          onClick={() => {
+                            if (isDisabled) return
+                            // Doble verificación en tiempo real al hacer clic
+                            const freshNow = new Date()
+                            if (isTimeSlotPast(selectedDayObj, t, freshNow)) {
+                              setNow(freshNow)
+                              setScheduleWarning(
+                                lang === 'es'
+                                  ? `⏰ La hora ${t} ya pasó. Elige una hora posterior.`
+                                  : `⏰ ${t} has already passed. Choose a later time.`
+                              )
+                              return
+                            }
+                            setScheduleWarning('')
+                            setSelectedTime(t)
+                            setIsEmergency(false)
+                          }}
+                        >
+                          {t}
+                          {isPast && <span className="past-tag">{lang === 'es' ? 'Ya pasó' : 'Passed'}</span>}
+                          {isBusy && <span className="busy-tag">{lang === 'es' ? 'Ocupado' : 'Busy'}</span>}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              )
+            })()}
             <div className="step-nav">
-              <button className="btn-next" disabled={!canNext1} onClick={() => setStep(2)}>{T.next} →</button>
+              <button
+                className="btn-next"
+                disabled={!canNext1}
+                onClick={() => {
+                  if (!isEmergency) {
+                    const freshNow = new Date()
+                    if (!selectedDayObj || !selectedTime || isDateInPast(selectedDayObj, freshNow) || isTimeSlotPast(selectedDayObj, selectedTime, freshNow)) {
+                      setNow(freshNow)
+                      setSelectedTime(null)
+                      setScheduleWarning(
+                        lang === 'es'
+                          ? '⏰ Esa fecha u hora ya pasó. Selecciona un horario posterior a la hora actual.'
+                          : '⏰ That date or time has already passed. Please select a later slot.'
+                      )
+                      return
+                    }
+                  }
+                  setStep(2)
+                }}
+              >
+                {T.next} →
+              </button>
             </div>
           </div>
         )}
@@ -654,7 +822,7 @@ export default function BookingPage({ lang = 'es', navigate, professional, userD
             <div className="summary-card glass-summary">
               <h3 className="summary-title">{T.summary}</h3>
               <div className="summary-row"><span className="summary-label">{T.professional}</span><span className="summary-value">{pro.name}</span></div>
-              <div className="summary-row"><span className="summary-label">{T.date}</span><span className="summary-value" style={isEmergency ? { color: '#EF4444', fontWeight: 800 } : {}}>{isEmergency ? (lang === 'es' ? '🚨 Hoy mismo' : '🚨 Today') : `${days[selectedDay]?.dayName} ${days[selectedDay]?.dayNum}`}</span></div>
+              <div className="summary-row"><span className="summary-label">{T.date}</span><span className="summary-value" style={isEmergency ? { color: '#EF4444', fontWeight: 800 } : {}}>{isEmergency ? (lang === 'es' ? '🚨 Hoy mismo' : '🚨 Today') : `${selectedDayObj?.dayName || ''} ${selectedDayObj?.dayNum || ''} ${selectedDayObj?.month || ''}`.trim()}</span></div>
               <div className="summary-row"><span className="summary-label">{T.time}</span><span className="summary-value" style={isEmergency ? { color: '#EF4444', fontWeight: 800 } : {}}>{isEmergency ? (lang === 'es' ? '🔥 Lo antes posible' : '🔥 ASAP') : selectedTime}</span></div>
               <div className="summary-row"><span className="summary-label">📍</span><span className="summary-value">{address}</span></div>
               {notes && <div className="summary-row"><span className="summary-label">📝</span><span className="summary-value notes-val">{notes}</span></div>}

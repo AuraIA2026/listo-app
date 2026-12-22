@@ -118,6 +118,36 @@
   box-shadow: 0 10px 24px rgba(242,96,0,0.3);
 }
 .day-card.today          { border-color: var(--mamey-light); background: var(--mamey-pale); }
+.day-card.day-past       { opacity: 0.45; cursor: not-allowed; background: #F1F5F9; border-color: transparent; box-shadow: none; }
+.day-card.day-past:hover { transform: none; box-shadow: none; border-color: transparent; }
+.day-closed-tag          { font-size: 9px; font-weight: 800; color: #94A3B8; text-transform: uppercase; margin-top: 2px; }
+
+.booking-live-clock {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+  background: #F8FAFC;
+  border: 1px solid #E2E8F0;
+  padding: 6px 12px;
+  border-radius: 999px;
+  margin-bottom: 12px;
+}
+.booking-live-clock strong { color: #0F172A; font-weight: 800; text-transform: capitalize; }
+
+.booking-schedule-warning {
+  background: #FEF2F2;
+  border: 1px solid #FECACA;
+  color: #B91C1C;
+  font-size: 12.5px;
+  font-weight: 700;
+  padding: 10px 14px;
+  border-radius: 12px;
+  margin-bottom: 14px;
+  line-height: 1.4;
+}
 
 .day-name  { font-size: 11px; font-weight: 800; color: var(--gray); text-transform: uppercase; letter-spacing: 0.05em; transition: color 0.3s; }
 .day-num   { font-family: var(--font-display); font-size: 24px; font-weight: 900; color: var(--black); line-height: 1; transition: color 0.3s; }
@@ -148,15 +178,17 @@
   cursor: pointer; transition: all 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275);
   text-align: center; position: relative; box-shadow: 0 2px 8px rgba(0,0,0,0.02);
 }
-.time-slot:hover:not(.busy) { transform: translateY(-3px); border-color: var(--mamey); box-shadow: 0 6px 16px rgba(242,96,0,0.15); color: var(--mamey); }
+.time-slot:hover:not(.busy):not(.past):not(:disabled) { transform: translateY(-3px); border-color: var(--mamey); box-shadow: 0 6px 16px rgba(242,96,0,0.15); color: var(--mamey); }
 .time-slot.selected         { 
   background: linear-gradient(135deg, var(--mamey), #FF7A1A); 
   border-color: transparent; color: white; 
   transform: translateY(-3px) scale(1.05); box-shadow: 0 8px 20px rgba(242,96,0,0.3);
 }
-.time-slot.busy             { background: rgba(0,0,0,0.03); color: var(--gray-light); cursor: not-allowed; text-decoration: line-through; border-color: transparent; }
+.time-slot.busy,
+.time-slot.past             { background: rgba(15,23,42,0.04); color: #94A3B8; cursor: not-allowed; text-decoration: line-through; border-color: transparent; box-shadow: none; opacity: 0.65; }
 
-.busy-tag { display: block; font-size: 9px; font-weight: 500; margin-top: 2px; color: var(--gray-light); }
+.busy-tag,
+.past-tag                   { display: block; font-size: 9.5px; font-weight: 700; margin-top: 2px; color: #94A3B8; text-decoration: none; }
 
 .btn-next {
   width: 100%; background: var(--mamey); color: white;
